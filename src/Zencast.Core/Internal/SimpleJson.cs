@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Zencast.Core.Dlna;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 
@@ -73,6 +74,7 @@ internal static class SimpleJson
         var sb = new StringBuilder(256);
         sb.Append('{');
         sb.Append("\"state\":").Append(Escape(playback.State.ToString())).Append(',');
+        sb.Append("\"title\":").Append(Escape(SoapParser.ExtractMediaTitle(playback.CurrentMetadata, playback.CurrentUri))).Append(',');
         sb.Append("\"currentUri\":").Append(Escape(playback.CurrentUri)).Append(',');
         sb.Append("\"currentMetadata\":").Append(Escape(playback.CurrentMetadata)).Append(',');
         sb.Append("\"duration\":").Append(Escape(playback.Duration.ToString("c", CultureInfo.InvariantCulture))).Append(',');
@@ -153,6 +155,54 @@ internal static class SimpleJson
                 if (string.Equals(key, propertyName, StringComparison.Ordinal))
                 {
                     return index < json.Length && json[index] == '"' && TryReadJsonString(json, ref index, out value);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static bool TryExtractIntProperty(string json, string propertyName, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(json) || string.IsNullOrEmpty(propertyName))
+        {
+            return false;
+        }
+
+        var index = 0;
+        while (index < json.Length)
+        {
+            if (json[index] != '"')
+            {
+                index++;
+                continue;
+            }
+
+            if (!TryReadJsonString(json, ref index, out var key))
+            {
+                return false;
+            }
+
+            SkipWhitespace(json, ref index);
+            if (index < json.Length && json[index] == ':')
+            {
+                index++;
+                SkipWhitespace(json, ref index);
+                if (string.Equals(key, propertyName, StringComparison.Ordinal))
+                {
+                    var start = index;
+                    if (index < json.Length && (json[index] == '-' || json[index] == '+'))
+                    {
+                        index++;
+                    }
+                    while (index < json.Length && char.IsDigit(json[index]))
+                    {
+                        index++;
+                    }
+
+                    return index > start
+                           && int.TryParse(json.Substring(start, index - start), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
                 }
             }
         }

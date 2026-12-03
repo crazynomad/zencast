@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Net;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Zencast.Core.Dlna;
@@ -11,6 +13,60 @@ namespace Zencast.Core.Dlna;
 public static class SoapParser
 {
     private const string SoapEnvNs = "http://schemas.xmlsoap.org/soap/envelope/";
+    private static readonly Regex TitleTagRegex = new(
+        "<(?:[a-zA-Z0-9_-]+:)?title[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?title>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    public static string ExtractMediaTitle(string? didlMetadata, string? fallbackUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(didlMetadata))
+        {
+            var raw = didlMetadata!.Trim();
+            var candidates = raw.IndexOf("&lt;", StringComparison.OrdinalIgnoreCase) >= 0
+                ? new[] { raw, WebUtility.HtmlDecode(raw) }
+                : new[] { raw };
+
+            foreach (var candidate in candidates)
+            {
+                try
+                {
+                    var doc = XDocument.Parse(candidate);
+                    var title = doc.Descendants()
+                        .FirstOrDefault(e => string.Equals(e.Name.LocalName, "title", StringComparison.OrdinalIgnoreCase))
+                        ?.Value?.Trim();
+                    if (!string.IsNullOrEmpty(title))
+                    {
+                        return title!;
+                    }
+                }
+                catch
+                {
+                    // Fall through to regex fallback
+                }
+
+                var match = TitleTagRegex.Match(candidate);
+                if (match.Success)
+                {
+                    var decoded = WebUtility.HtmlDecode(match.Groups[1].Value).Trim();
+                    if (!string.IsNullOrEmpty(decoded))
+                    {
+                        return decoded;
+                    }
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(fallbackUrl) && Uri.TryCreate(fallbackUrl, UriKind.Absolute, out var uri))
+        {
+            var lastSegment = uri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
+            if (!string.IsNullOrWhiteSpace(lastSegment))
+            {
+                return Uri.UnescapeDataString(lastSegment!);
+            }
+        }
+
+        return "正在播放";
+    }
 
     public static string? ExtractActionName(string? soapActionHeader, string xmlBody)
     {

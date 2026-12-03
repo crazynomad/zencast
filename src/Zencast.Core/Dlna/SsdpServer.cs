@@ -159,6 +159,20 @@ public sealed class SsdpServer : IDisposable
         }
     }
 
+    public async Task AnnounceNowAsync(CancellationToken ct = default)
+    {
+        if (!IsBound || _socket is null) return;
+        try
+        {
+            await SendNotifyAsync("ssdp:alive", ct);
+            _logs.Info("SSDP", $"Sent immediate ssdp:alive for '{_options.FriendlyName}'");
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("SSDP", $"Immediate announce failed: {ex.Message}");
+        }
+    }
+
     private async Task AnnounceLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)

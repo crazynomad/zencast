@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Tizen.Multimedia;
 using Tizen.NUI;
+using Tizen.System;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 
@@ -18,6 +19,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private readonly CastLogStore _logs;
     private readonly Action<string>? _onStatusChanged;
     private readonly Action<bool>? _onVideoActiveChanged;
+    private readonly Action<PlaybackTransportState, string?>? _onPlaybackStateChanged;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _controlLock = new(1, 1);
 
@@ -28,19 +30,22 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private int _volume = 80;
     private bool _muted;
     private string? _lastError;
+    private bool _displayLocked;
 
     public TizenPlayerBackend(
         Window window,
         SynchronizationContext? uiContext,
         CastLogStore logs,
         Action<string>? onStatusChanged = null,
-        Action<bool>? onVideoActiveChanged = null)
+        Action<bool>? onVideoActiveChanged = null,
+        Action<PlaybackTransportState, string?>? onPlaybackStateChanged = null)
     {
         _window = window;
         _uiContext = uiContext;
         _logs = logs;
         _onStatusChanged = onStatusChanged;
         _onVideoActiveChanged = onVideoActiveChanged;
+        _onPlaybackStateChanged = onPlaybackStateChanged;
     }
 
     public async Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
@@ -49,8 +54,10 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         try
         {
             _logs.Info("TizenPlayer", $"Loading via local proxy: {originalUrl}");
+            TryKeepScreenOn(false);
             NotifyVideoActive(false);
             NotifyStatus($"正在加载: {originalUrl}");
+            NotifyState(PlaybackTransportState.Transitioning, $"正在加载: {originalUrl}");
 
             await RunOnUiThreadAsync(async () =>
             {
@@ -85,6 +92,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
                 _logs.Info("TizenPlayer", "Prepared successfully");
                 NotifyStatus("已就绪，等待起播...");
+                NotifyState(PlaybackTransportState.Stopped, "已就绪，等待起播...");
             });
         }
         finally
@@ -111,8 +119,10 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                     }
 
                     _logs.Info("TizenPlayer", "Playback started");
+                    TryKeepScreenOn(true);
                     NotifyVideoActive(true);
                     NotifyStatus("正在播放");
+                    NotifyState(PlaybackTransportState.Playing, "正在播放");
                 }
 
                 return Task.CompletedTask;
@@ -141,6 +151,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
                     _logs.Info("TizenPlayer", "Playback paused");
                     NotifyStatus("已暂停");
+                    NotifyState(PlaybackTransportState.PausedPlayback, "已暂停");
                 }
 
                 return Task.CompletedTask;
@@ -172,8 +183,10 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 }
 
                 _logs.Info("TizenPlayer", "Playback stopped");
+                TryKeepScreenOn(false);
                 NotifyVideoActive(false);
                 NotifyStatus("待机中：等待手机或浏览器投屏");
+                NotifyState(PlaybackTransportState.Stopped, "待机中：等待手机或浏览器投屏");
                 return Task.CompletedTask;
             });
         }
@@ -181,6 +194,19 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         {
             _controlLock.Release();
         }
+    }
+
+    public Task TogglePlayPauseAsync(CancellationToken ct)
+    {
+        PlaybackTransportState current;
+        lock (_lock)
+        {
+            current = _state;
+        }
+
+        return current == PlaybackTransportState.Playing
+            ? PauseAsync(ct)
+            : PlayAsync(ct);
     }
 
     public async Task SeekAsync(TimeSpan position, CancellationToken ct)
@@ -282,7 +308,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         if (_player is not null) return;
 
         var player = new Player();
-        player.Display = new Display(_window);
+        player.Display = new Tizen.Multimedia.Display(_window);
         try
         {
             player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox;
@@ -302,8 +328,10 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 _state = PlaybackTransportState.Stopped;
             }
             _logs.Info("TizenPlayer", "Playback completed");
+            TryKeepScreenOn(false);
             NotifyVideoActive(false);
             NotifyStatus("播放完成，待机中");
+            NotifyState(PlaybackTransportState.Stopped, "播放完成，待机中");
         };
 
         player.ErrorOccurred += (_, e) =>
@@ -315,11 +343,34 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 _state = PlaybackTransportState.Stopped;
             }
             _logs.Error("TizenPlayer", $"Player error: {msg}");
+            TryKeepScreenOn(false);
             NotifyVideoActive(false);
             NotifyStatus($"播放错误: {msg}");
+            NotifyState(PlaybackTransportState.Stopped, $"播放错误: {msg}");
         };
 
         _player = player;
+    }
+
+    private void TryKeepScreenOn(bool enable)
+    {
+        try
+        {
+            if (enable && !_displayLocked)
+            {
+                Power.RequestLock(PowerLock.DisplayNormal, 0);
+                _displayLocked = true;
+            }
+            else if (!enable && _displayLocked)
+            {
+                Power.ReleaseLock(PowerLock.DisplayNormal);
+                _displayLocked = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"Display lock ({enable}) skipped: {ex.Message}");
+        }
     }
 
     private Task RunOnUiThreadAsync(Func<Task> action)
@@ -348,9 +399,11 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     private void NotifyStatus(string status) => _onStatusChanged?.Invoke(status);
     private void NotifyVideoActive(bool active) => _onVideoActiveChanged?.Invoke(active);
+    private void NotifyState(PlaybackTransportState state, string? message) => _onPlaybackStateChanged?.Invoke(state, message);
 
     public void Dispose()
     {
+        TryKeepScreenOn(false);
         try
         {
             _player?.Stop();

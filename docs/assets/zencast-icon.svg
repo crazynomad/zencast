@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Outer ambient ring -->
+  <circle cx="332" cy="212" r="175" fill="#38BDF8" fill-opacity="0.10" />
+  <circle cx="332" cy="212" r="115" fill="#34D399" fill-opacity="0.08" />
+
+  <!-- Screen bezel frame -->
+  <rect x="74" y="102" width="364" height="258" rx="34" ry="34" fill="#0B1528" fill-opacity="0.88" stroke="#CBD5E1" stroke-width="14" />
+
+  <!-- TV Stand accent -->
+  <path d="M256 360 L256 394 M200 396 L312 396" fill="none" stroke="#94A3B8" stroke-width="14" stroke-linecap="round" />
+
+  <!-- Bold crisp Z mark -->
+  <path d="M134 176 L230 176 L138 288 L234 288" fill="none" stroke="#F8FAFC" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Cast signal waves -->
+  <circle cx="292" cy="284" r="17" fill="#34D399" />
+  <path d="M292 232 A52 52 0 0 1 344 284" fill="none" stroke="#38BDF8" stroke-width="20" stroke-linecap="round" />
+  <path d="M292 182 A102 102 0 0 1 394 284" fill="none" stroke="#38BDF8" stroke-width="20" stroke-linecap="round" stroke-opacity="0.88" />
+</svg>

@@ -6,6 +6,7 @@ using Zencast.Core.Internal;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
+using Zencast.Core.Qr;
 
 namespace Zencast.Core.Dlna;
 
@@ -22,6 +23,7 @@ public sealed class DlnaHttpServer : IDisposable
     private readonly IMediaPlayerBackend _player;
     private readonly MediaProxyHandler _proxy;
     private readonly CastLogStore _logs;
+    private readonly Func<string, CancellationToken, Task>? _onRenameAsync;
     private readonly CancellationTokenSource _cts = new();
 
     private TcpListener? _listener;
@@ -38,13 +40,15 @@ public sealed class DlnaHttpServer : IDisposable
         string advertiseIp,
         IMediaPlayerBackend player,
         MediaProxyHandler proxy,
-        CastLogStore logs)
+        CastLogStore logs,
+        Func<string, CancellationToken, Task>? onRenameAsync = null)
     {
         _options = options;
         _advertiseIp = advertiseIp;
         _player = player;
         _proxy = proxy;
         _logs = logs;
+        _onRenameAsync = onRenameAsync;
     }
 
     public Task StartAsync(CancellationToken ct = default)
@@ -165,6 +169,25 @@ public sealed class DlnaHttpServer : IDisposable
                 {
                     var json = _logs.RenderJson(_player.GetPlaybackInfo());
                     await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", json, ct);
+                    return;
+                }
+
+                if (request.Method == "GET" && string.Equals(path, "/qr.png", StringComparison.OrdinalIgnoreCase))
+                {
+                    var png = SimpleQrCode.EncodeToPng(BaseUrl + "/cast", 10, 4);
+                    await WriteBytesResponseAsync(stream, 200, "OK", "image/png", png, ct);
+                    return;
+                }
+
+                if (request.Method == "POST" && string.Equals(path, "/api/settings", StringComparison.OrdinalIgnoreCase))
+                {
+                    await HandleSettingsPostAsync(stream, request, ct);
+                    return;
+                }
+
+                if (request.Method == "POST" && string.Equals(path, "/api/control", StringComparison.OrdinalIgnoreCase))
+                {
+                    await HandleControlPostAsync(stream, request, ct);
                     return;
                 }
 
@@ -452,6 +475,76 @@ public sealed class DlnaHttpServer : IDisposable
         }
     }
 
+    private async Task HandleSettingsPostAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
+    {
+        if (!SimpleJson.TryExtractStringProperty(request.Body, "friendlyName", out var rawName) ||
+            string.IsNullOrWhiteSpace(rawName))
+        {
+            await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
+                "{\"ok\":false,\"error\":\"设备名称不能为空\"}", ct);
+            return;
+        }
+
+        var trimmed = rawName.Trim();
+        if (trimmed.Length > 48)
+        {
+            trimmed = trimmed.Substring(0, 48);
+        }
+
+        if (_onRenameAsync is not null)
+        {
+            await _onRenameAsync(trimmed, ct);
+        }
+        else
+        {
+            _options.FriendlyName = trimmed;
+            _logs.Info("Settings", $"FriendlyName -> {trimmed}");
+        }
+
+        var resp = "{\"ok\":true,\"friendlyName\":" + SimpleJson.Escape(_options.FriendlyName) + "}";
+        await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", resp, ct);
+    }
+
+    private async Task HandleControlPostAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
+    {
+        if (!SimpleJson.TryExtractStringProperty(request.Body, "action", out var action) ||
+            string.IsNullOrWhiteSpace(action))
+        {
+            await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
+                "{\"ok\":false,\"error\":\"Missing action\"}", ct);
+            return;
+        }
+
+        switch (action.Trim().ToLowerInvariant())
+        {
+            case "play":
+                await _player.PlayAsync(ct);
+                break;
+            case "pause":
+                await _player.PauseAsync(ct);
+                break;
+            case "stop":
+                await _player.StopAsync(ct);
+                break;
+            case "seek_rel":
+            {
+                var delta = SimpleJson.TryExtractIntProperty(request.Body, "deltaSeconds", out var sec) ? sec : 0;
+                var info = _player.GetPlaybackInfo();
+                var target = info.Position + TimeSpan.FromSeconds(delta);
+                if (target < TimeSpan.Zero) target = TimeSpan.Zero;
+                if (info.Duration > TimeSpan.Zero && target > info.Duration) target = info.Duration;
+                await _player.SeekAsync(target, ct);
+                break;
+            }
+            default:
+                await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"Unsupported action\"}", ct);
+                return;
+        }
+
+        await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}", ct);
+    }
+
     private async Task HandleCastPageAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
     {
         if (request.Method == "POST")
@@ -486,29 +579,90 @@ public sealed class DlnaHttpServer : IDisposable
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{{safeName}} - 手动推链测试</title>
+  <title>{{safeName}} - 电视遥控与控制台</title>
   <style>
     :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { margin: 0; background: #0f1117; color: #e6edf3; padding: 24px; max-width: 720px; }
-    h1 { font-size: 20px; margin-bottom: 8px; }
-    p { color: #8b949e; font-size: 14px; }
-    input { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #161b22; color: #fff; font-size: 14px; margin: 12px 0; }
-    button { background: #238636; color: #fff; border: none; border-radius: 8px; padding: 10px 18px; font-size: 14px; cursor: pointer; }
-    button:hover { background: #2ea043; }
-    a { color: #58a6ff; }
-    #msg { margin-top: 12px; font-size: 14px; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #090e18; color: #e6edf3; padding: 20px; max-width: 760px; margin-inline: auto; }
+    .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+    h1 { font-size: 20px; margin: 0; color: #fff; }
+    .links { font-size: 13px; display: flex; gap: 14px; }
+    a { color: #38bdf8; text-decoration: none; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+    .card h2 { font-size: 15px; margin: 0 0 10px; color: #93c5fd; font-weight: 600; }
+    .sub { color: #8b949e; font-size: 13px; margin: 0 0 10px; }
+    input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30363d; background: #0d1117; color: #fff; font-size: 14px; margin-bottom: 10px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button { background: #0284c7; color: #fff; border: none; border-radius: 10px; padding: 10px 15px; font-size: 14px; cursor: pointer; font-weight: 500; }
+    button.sec { background: #1e293b; border: 1px solid #334155; }
+    button.danger { background: #991b1b; }
+    button.green { background: #15803d; }
+    .status-line { font-size: 14px; color: #cbd5e1; margin-bottom: 12px; word-break: break-all; }
+    .msg { margin-top: 8px; font-size: 13px; color: #34d399; min-height: 18px; }
   </style>
 </head>
 <body>
-  <h1>{{safeName}} · 手动推链测试</h1>
-  <p>绕过 SSDP 发现，直接通过本地防盗链代理推送视频流进行播放测试。<a href="/logs">查看实时日志 (/logs)</a></p>
-  <input id="url" type="url" placeholder="粘贴视频直链 (mp4 / m3u8 / B站 CDN 链接等)" />
-  <button onclick="pushCast()">推送播放</button>
-  <div id="msg"></div>
+  <div class="top">
+    <h1 id="titleHeading">{{safeName}} · 电视控制台</h1>
+    <div class="links">
+      <a href="/logs">实时日志 (/logs)</a>
+      <a href="/description.xml">UPnP XML</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>当前播放与远程播控</h2>
+    <div class="status-line" id="nowPlaying">正在获取电视播放状态...</div>
+    <div class="row">
+      <button class="sec" onclick="ctrl('seek_rel', -10)">⏪ -10s</button>
+      <button onclick="ctrl('play')">▶ 播放</button>
+      <button class="sec" onclick="ctrl('pause')">⏸ 暂停</button>
+      <button class="danger" onclick="ctrl('stop')">⏹ 停止</button>
+      <button class="sec" onclick="ctrl('seek_rel', 10)">+10s ⏩</button>
+    </div>
+    <div class="msg" id="ctrlMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>手动推链播放</h2>
+    <p class="sub">绕过 SSDP 发现，直接通过本地防盗链代理推送视频流（支持 MP4 / M3U8）。</p>
+    <input id="url" type="url" placeholder="粘贴视频直链 (mp4 / m3u8 / B站 CDN 链接等)" />
+    <button class="green" onclick="pushCast()">推送到电视播放</button>
+    <div class="msg" id="castMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>电视投屏名称设置</h2>
+    <p class="sub">修改手机 App 投屏列表里显示的电视名称，保存后立即广播并持久化。</p>
+    <input id="deviceName" type="text" maxlength="48" value="{{safeName}}" />
+    <button class="sec" onclick="saveName()">保存设备名称</button>
+    <div class="msg" id="nameMsg"></div>
+  </div>
+
   <script>
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/health', { cache: 'no-store' });
+        const d = await res.json();
+        const pb = d.playback || {};
+        document.getElementById('nowPlaying').textContent =
+          `[${pb.state || 'Idle'}] ${pb.title || '待机中'} (${(pb.position || '').slice(0,8)} / ${(pb.duration || '').slice(0,8)})`;
+      } catch {}
+    }
+    async function ctrl(action, deltaSeconds) {
+      const msg = document.getElementById('ctrlMsg');
+      const res = await fetch('/api/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, deltaSeconds: deltaSeconds || 0 })
+      });
+      const d = await res.json();
+      msg.textContent = d.ok ? '指令已发送' : ('失败: ' + d.error);
+      setTimeout(refreshStatus, 300);
+    }
     async function pushCast() {
       const url = document.getElementById('url').value.trim();
-      const msg = document.getElementById('msg');
+      const msg = document.getElementById('castMsg');
       if (!url) { msg.textContent = '请输入有效 URL'; return; }
       msg.textContent = '正在推送...';
       const res = await fetch('/cast', {
@@ -517,8 +671,28 @@ public sealed class DlnaHttpServer : IDisposable
         body: JSON.stringify({ url })
       });
       const data = await res.json();
-      msg.textContent = data.ok ? '已推送！请查看播放器或 /logs 页面。' : ('失败: ' + data.error);
+      msg.textContent = data.ok ? '已推送播放！' : ('失败: ' + data.error);
+      setTimeout(refreshStatus, 300);
     }
+    async function saveName() {
+      const name = document.getElementById('deviceName').value.trim();
+      const msg = document.getElementById('nameMsg');
+      if (!name) { msg.textContent = '名称不能为空'; return; }
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ friendlyName: name })
+      });
+      const d = await res.json();
+      if (d.ok) {
+        document.getElementById('titleHeading').textContent = d.friendlyName + ' · 电视控制台';
+        msg.textContent = '已保存并刷新局域网发现名称';
+      } else {
+        msg.textContent = '保存失败: ' + d.error;
+      }
+    }
+    refreshStatus();
+    setInterval(refreshStatus, 2500);
   </script>
 </body>
 </html>
@@ -537,7 +711,7 @@ public sealed class DlnaHttpServer : IDisposable
         return WriteResponseAsync(stream, 200, "OK", "text/xml; charset=\"utf-8\"", xml, ct);
     }
 
-    private static async Task WriteResponseAsync(
+    private static Task WriteResponseAsync(
         NetworkStream stream,
         int statusCode,
         string reason,
@@ -546,6 +720,17 @@ public sealed class DlnaHttpServer : IDisposable
         CancellationToken ct)
     {
         var bodyBytes = Encoding.UTF8.GetBytes(body);
+        return WriteBytesResponseAsync(stream, statusCode, reason, contentType, bodyBytes, ct);
+    }
+
+    private static async Task WriteBytesResponseAsync(
+        NetworkStream stream,
+        int statusCode,
+        string reason,
+        string contentType,
+        byte[] bodyBytes,
+        CancellationToken ct)
+    {
         var headerText =
             $"HTTP/1.1 {statusCode} {reason}\r\n" +
             $"Content-Type: {contentType}\r\n" +

@@ -7,6 +7,7 @@ using Zencast.Core.Dlna;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
+using Zencast.Core.Qr;
 
 namespace Zencast.Core.Tests;
 
@@ -200,10 +201,105 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         Assert.Equal("https://example.com/ep1.mp4?a=1&title=中文\"test\"", backend.LastOriginalUrl);
     }
 
+    [Fact]
+    public void SoapParser_ExtractsMediaTitleFromDidlAndFallback()
+    {
+        const string didl = "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><item><dc:title>英超联赛 第14轮</dc:title></item></DIDL-Lite>";
+        Assert.Equal("英超联赛 第14轮", SoapParser.ExtractMediaTitle(didl, null));
+
+        const string escapedDidl = "&lt;DIDL-Lite&gt;&lt;item&gt;&lt;dc:title&gt;狂飙 第01集&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;";
+        Assert.Equal("狂飙 第01集", SoapParser.ExtractMediaTitle(escapedDidl, null));
+
+        const string malformed = "<DIDL-Lite><item><dc:title>三体·第一集</dc:title><res>https://x.com/a?x=1&y=2</res></item></DIDL-Lite>";
+        Assert.Equal("三体·第一集", SoapParser.ExtractMediaTitle(malformed, null));
+
+        Assert.Equal("demo_video.mp4", SoapParser.ExtractMediaTitle(null, "https://cdn.example.com/path/demo_video.mp4?token=1"));
+        Assert.Equal("正在播放", SoapParser.ExtractMediaTitle(null, null));
+    }
+
+    [Fact]
+    public void SimpleQrCode_GeneratesValidPngAndMatrix()
+    {
+        var matrixV2 = SimpleQrCode.EncodeMatrix("http://192.168.6.93:8088/cast");
+        Assert.Equal(25, matrixV2.GetLength(0));
+
+        var matrixV4 = SimpleQrCode.EncodeMatrix("http://192.168.100.200:8088/cast?token=abcdefghijklmnopqrstuvwxyz1234567890");
+        Assert.Equal(33, matrixV4.GetLength(0));
+
+        var png = SimpleQrCode.EncodeToPng("http://192.168.6.93:8088/cast", 8, 2);
+        Assert.True(png.Length > 200);
+        // PNG magic header
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8).ToArray());
+        // IEND trailer at end
+        Assert.Equal("IEND", Encoding.ASCII.GetString(png, png.Length - 8, 4));
+    }
+
+    [Fact]
+    public async Task DlnaHttpServer_SupportsSettingsRenameControlAndQrPng()
+    {
+        var options = new CastOptions
+        {
+            FriendlyName = "Zencast Old",
+            HttpPort = 0,
+            AdvertiseIp = "127.0.0.1"
+        };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs);
+        string? renamedTo = null;
+        await using var server = new DlnaHttpServer(
+            options,
+            "127.0.0.1",
+            backend,
+            proxy,
+            logs,
+            (newName, _) =>
+            {
+                options.FriendlyName = newName;
+                renamedTo = newName;
+                return Task.CompletedTask;
+            });
+
+        await server.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+
+        var qrResp = await http.GetAsync("/qr.png");
+        Assert.Equal(HttpStatusCode.OK, qrResp.StatusCode);
+        Assert.Equal("image/png", qrResp.Content.Headers.ContentType?.MediaType);
+        var qrBytes = await qrResp.Content.ReadAsByteArrayAsync();
+        Assert.True(qrBytes.Length > 200);
+
+        using var renameReq = new HttpRequestMessage(HttpMethod.Post, "/api/settings")
+        {
+            Content = new StringContent("""{"friendlyName":"客厅三星电视"}""", Encoding.UTF8, "application/json")
+        };
+        var renameResp = await http.SendAsync(renameReq);
+        Assert.Equal(HttpStatusCode.OK, renameResp.StatusCode);
+        Assert.Equal("客厅三星电视", renamedTo);
+
+        var descXml = await http.GetStringAsync("/description.xml");
+        Assert.Contains("客厅三星电视", descXml);
+
+        using var ctrlPlay = new HttpRequestMessage(HttpMethod.Post, "/api/control")
+        {
+            Content = new StringContent("""{"action":"play"}""", Encoding.UTF8, "application/json")
+        };
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(ctrlPlay)).StatusCode);
+        Assert.Equal(PlaybackTransportState.Playing, backend.GetPlaybackInfo().State);
+
+        using var ctrlSeek = new HttpRequestMessage(HttpMethod.Post, "/api/control")
+        {
+            Content = new StringContent("""{"action":"seek_rel","deltaSeconds":15}""", Encoding.UTF8, "application/json")
+        };
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(ctrlSeek)).StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(15), backend.LastSeekPosition);
+    }
+
     private sealed class FakePlayerBackend : IMediaPlayerBackend
     {
         public string? LastPlaybackUrl { get; private set; }
         public string? LastOriginalUrl { get; private set; }
+        public TimeSpan? LastSeekPosition { get; private set; }
         private PlaybackTransportState _state = PlaybackTransportState.NoMediaPresent;
         private int _volume = 50;
         private bool _muted;
@@ -219,11 +315,11 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         public Task PlayAsync(CancellationToken ct) { _state = PlaybackTransportState.Playing; return Task.CompletedTask; }
         public Task PauseAsync(CancellationToken ct) { _state = PlaybackTransportState.PausedPlayback; return Task.CompletedTask; }
         public Task StopAsync(CancellationToken ct) { _state = PlaybackTransportState.Stopped; return Task.CompletedTask; }
-        public Task SeekAsync(TimeSpan position, CancellationToken ct) => Task.CompletedTask;
+        public Task SeekAsync(TimeSpan position, CancellationToken ct) { LastSeekPosition = position; return Task.CompletedTask; }
         public Task SetVolumeAsync(int volume, CancellationToken ct) { _volume = volume; return Task.CompletedTask; }
         public Task SetMuteAsync(bool muted, CancellationToken ct) { _muted = muted; return Task.CompletedTask; }
 
         public PlaybackInfo GetPlaybackInfo() =>
-            new(_state, LastOriginalUrl, null, TimeSpan.Zero, TimeSpan.Zero, _volume, _muted);
+            new(_state, LastOriginalUrl, null, TimeSpan.FromMinutes(10), TimeSpan.Zero, _volume, _muted);
     }
 }

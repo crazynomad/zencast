@@ -1,24 +1,35 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Tizen.Applications;
 using Tizen.NUI;
-using Tizen.NUI.BaseComponents;
 using Zencast.Core;
 using Zencast.Core.Logging;
+using Zencast.Core.Player;
+using Zencast.Core.Qr;
+using Zencast.TizenApp.Ui;
 
 namespace Zencast.TizenApp;
 
 internal sealed class Program : NUIApplication
 {
+    private const string DefaultDeviceName = "Zencast Samsung TV";
+
     private readonly CastLogStore _logs = new();
     private SynchronizationContext? _uiContext;
     private TizenPlayerBackend? _player;
     private ZencastReceiver? _receiver;
-    private View? _standbyView;
-    private TextLabel? _pauseBanner;
-    private TextLabel? _statusLabel;
-    private TextLabel? _infoLabel;
+    private StandbyView? _standbyView;
+    private PlayerOsdView? _osdView;
+    private System.Threading.Timer? _osdAutoHideTimer;
+    private System.Threading.Timer? _osdRefreshTimer;
+    private System.Threading.Timer? _seekDebounceTimer;
+
     private bool _isVideoActive;
+    private PlaybackTransportState _lastTransportState = PlaybackTransportState.NoMediaPresent;
+    private TimeSpan? _pendingSeekTarget;
+    private string? _settingsFilePath;
 
     public Program() : base("", WindowMode.Transparent)
     {
@@ -37,67 +48,73 @@ internal sealed class Program : NUIApplication
         window.BackgroundColor = Color.Transparent;
         window.KeyEvent += OnWindowKeyEvent;
 
-        _standbyView = new View
-        {
-            WidthResizePolicy = ResizePolicyType.FillToParent,
-            HeightResizePolicy = ResizePolicyType.FillToParent,
-            BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 1.0f)
-        };
+        var initialName = LoadPersistedDeviceName();
+        _standbyView = new StandbyView(window.Size, initialName);
+        _osdView = new PlayerOsdView(window.Size);
 
-        var titleLabel = new TextLabel("Zencast · 三星电视中文投屏接收端")
-        {
-            TextColor = Color.White,
-            PointSize = 42.0f,
-            Position = new Position(96, 90, 0),
-            Size = new Size(1600, 70, 0)
-        };
+        window.Add(_standbyView.Root);
+        window.Add(_osdView.Root);
 
-        _infoLabel = new TextLabel("正在初始化网络与 DLNA 服务...")
-        {
-            TextColor = new Color(0.68f, 0.78f, 0.90f, 1.0f),
-            PointSize = 26.0f,
-            MultiLine = true,
-            Position = new Position(96, 185, 0),
-            Size = new Size(1600, 220, 0)
-        };
+        _player = new TizenPlayerBackend(
+            window,
+            _uiContext,
+            _logs,
+            OnPlayerStatusChanged,
+            OnVideoActiveChanged,
+            OnPlaybackStateChanged);
 
-        _statusLabel = new TextLabel("待机中：等待手机 App 投屏")
-        {
-            TextColor = new Color(0.40f, 0.85f, 0.55f, 1.0f),
-            PointSize = 28.0f,
-            MultiLine = true,
-            Position = new Position(96, 430, 0),
-            Size = new Size(1600, 120, 0)
-        };
-
-        _standbyView.Add(titleLabel);
-        _standbyView.Add(_infoLabel);
-        _standbyView.Add(_statusLabel);
-
-        _pauseBanner = new TextLabel("已暂停 · 按播放键继续，按返回键回到待机")
-        {
-            TextColor = Color.White,
-            BackgroundColor = new Color(0.05f, 0.06f, 0.09f, 0.78f),
-            PointSize = 24.0f,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Position = new Position(60, 60, 0),
-            Size = new Size(680, 64, 0)
-        };
-        _pauseBanner.Hide();
-
-        window.Add(_standbyView);
-        window.Add(_pauseBanner);
-
-        _player = new TizenPlayerBackend(window, _uiContext, _logs, UpdateStatusText, OnVideoActiveChanged);
         var options = new CastOptions
         {
-            FriendlyName = "Zencast Samsung TV",
+            FriendlyName = initialName,
             HttpPort = 8088
         };
 
         _receiver = new ZencastReceiver(options, _player, _logs);
+        _receiver.FriendlyNameChanged += OnFriendlyNameChanged;
         _ = StartReceiverAsync();
+    }
+
+    private string LoadPersistedDeviceName()
+    {
+        try
+        {
+            var dataDir = Application.Current?.DirectoryInfo?.Data;
+            if (!string.IsNullOrEmpty(dataDir))
+            {
+                _settingsFilePath = System.IO.Path.Combine(dataDir, "device-name.txt");
+                if (File.Exists(_settingsFilePath))
+                {
+                    var saved = File.ReadAllText(_settingsFilePath).Trim();
+                    if (!string.IsNullOrEmpty(saved))
+                    {
+                        return saved;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Settings", $"Failed to read saved device name: {ex.Message}");
+        }
+
+        return DefaultDeviceName;
+    }
+
+    private void OnFriendlyNameChanged(string newName)
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(_settingsFilePath))
+            {
+                File.WriteAllText(_settingsFilePath!, newName);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Settings", $"Failed to save device name: {ex.Message}");
+        }
+
+        PostToUi(() => _standbyView?.UpdateDeviceName(newName));
     }
 
     private async Task StartReceiverAsync()
@@ -107,25 +124,45 @@ internal sealed class Program : NUIApplication
         try
         {
             await _receiver.StartAsync();
-            var info =
-                $"设备名称: Zencast Samsung TV\n" +
-                $"局域网 IP: {_receiver.ResolvedIp}\n" +
-                $"SSDP 状态: {(_receiver.SsdpActive ? "已监听 UDP 1900" : "UDP 1900 受限 (可用浏览器 /cast 推链)")}\n" +
-                $"实时日志: {_receiver.LogsUrl}\n" +
-                $"手动推链: {_receiver.CastPageUrl}";
 
+            var qrPath = GenerateQrCodeFile(_receiver.CastPageUrl);
             PostToUi(() =>
             {
-                if (_infoLabel is not null)
-                {
-                    _infoLabel.Text = info;
-                }
+                _standbyView?.UpdateNetworkInfo(
+                    _receiver.ResolvedIp,
+                    _receiver.SsdpActive,
+                    _receiver.LogsUrl,
+                    _receiver.CastPageUrl,
+                    qrPath);
             });
         }
         catch (Exception ex)
         {
             _logs.Error("TizenApp", $"Receiver startup failed: {ex.Message}");
-            UpdateStatusText($"启动失败: {ex.Message}");
+            OnPlayerStatusChanged($"启动失败: {ex.Message}");
+        }
+    }
+
+    private string? GenerateQrCodeFile(string url)
+    {
+        try
+        {
+            var cacheDir = Application.Current?.DirectoryInfo?.Cache;
+            if (string.IsNullOrEmpty(cacheDir))
+            {
+                cacheDir = System.IO.Path.GetTempPath();
+            }
+
+            Directory.CreateDirectory(cacheDir!);
+            var path = System.IO.Path.Combine(cacheDir!, "cast-qr.png");
+            var pngBytes = SimpleQrCode.EncodeToPng(url, 10, 4);
+            File.WriteAllBytes(path, pngBytes);
+            return path;
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("QR", $"Failed to generate QR PNG: {ex.Message}");
+            return null;
         }
     }
 
@@ -135,19 +172,66 @@ internal sealed class Program : NUIApplication
 
         switch (e.Key.KeyPressedName)
         {
+            case "Return":
+            case "Enter":
+            case "XF86AudioPlayPause":
+            case "XF86PlayBack":
+                if (_isVideoActive)
+                {
+                    _ = _player.TogglePlayPauseAsync(CancellationToken.None);
+                    ShowOsdTransient();
+                }
+                break;
+
             case "XF86AudioPlay":
+            case "XF86Play":
                 _ = _player.PlayAsync(CancellationToken.None);
+                if (_isVideoActive) ShowOsdTransient();
                 break;
+
             case "XF86AudioPause":
+            case "XF86Pause":
                 _ = _player.PauseAsync(CancellationToken.None);
+                if (_isVideoActive) ShowOsdTransient();
                 break;
+
             case "XF86AudioStop":
+            case "XF86Stop":
+                _pendingSeekTarget = null;
                 _ = _player.StopAsync(CancellationToken.None);
                 break;
+
+            case "Left":
+            case "XF86AudioRewind":
+            case "XF86Rewind":
+                if (_isVideoActive)
+                {
+                    ScheduleRelativeSeek(-10);
+                }
+                break;
+
+            case "Right":
+            case "XF86AudioForward":
+            case "XF86FastForward":
+                if (_isVideoActive)
+                {
+                    ScheduleRelativeSeek(10);
+                }
+                break;
+
+            case "Up":
+            case "Down":
+                if (_isVideoActive)
+                {
+                    ShowOsdTransient();
+                }
+                break;
+
             case "XF86Back":
             case "Escape":
                 if (_isVideoActive)
                 {
+                    _pendingSeekTarget = null;
                     _ = _player.StopAsync(CancellationToken.None);
                 }
                 else
@@ -158,6 +242,32 @@ internal sealed class Program : NUIApplication
         }
     }
 
+    private void ScheduleRelativeSeek(int deltaSeconds)
+    {
+        if (_player is null) return;
+
+        var info = _player.GetPlaybackInfo();
+        var baseline = _pendingSeekTarget ?? info.Position;
+        var next = baseline + TimeSpan.FromSeconds(deltaSeconds);
+        if (next < TimeSpan.Zero) next = TimeSpan.Zero;
+        if (info.Duration > TimeSpan.Zero && next > info.Duration) next = info.Duration;
+
+        _pendingSeekTarget = next;
+        var label = deltaSeconds < 0 ? $"⏪ 快退至 {FormatShort(next)}" : $"⏩ 快进至 {FormatShort(next)}";
+        ShowOsdTransient(label, next);
+
+        _seekDebounceTimer?.Dispose();
+        _seekDebounceTimer = new System.Threading.Timer(_ =>
+        {
+            var target = _pendingSeekTarget;
+            _pendingSeekTarget = null;
+            if (target.HasValue && _player is not null)
+            {
+                _ = _player.SeekAsync(target.Value, CancellationToken.None);
+            }
+        }, null, 350, Timeout.Infinite);
+    }
+
     private void OnVideoActiveChanged(bool active)
     {
         PostToUi(() =>
@@ -166,37 +276,103 @@ internal sealed class Program : NUIApplication
             if (active)
             {
                 _standbyView?.Hide();
-                _pauseBanner?.Hide();
+                ShowOsdTransient();
             }
             else
             {
-                _pauseBanner?.Hide();
+                _pendingSeekTarget = null;
+                HideOsd();
                 _standbyView?.Show();
             }
         });
     }
 
-    private void UpdateStatusText(string text)
+    private void OnPlaybackStateChanged(PlaybackTransportState state, string? _)
     {
         PostToUi(() =>
         {
-            if (_statusLabel is not null)
-            {
-                _statusLabel.Text = text;
-            }
+            _lastTransportState = state;
+            if (!_isVideoActive) return;
 
-            if (_pauseBanner is not null)
+            if (state == PlaybackTransportState.PausedPlayback)
             {
-                if (_isVideoActive && text == "已暂停")
-                {
-                    _pauseBanner.Show();
-                }
-                else
-                {
-                    _pauseBanner.Hide();
-                }
+                ShowOsdPersistent();
+            }
+            else if (state == PlaybackTransportState.Playing)
+            {
+                ShowOsdTransient();
             }
         });
+    }
+
+    private void OnPlayerStatusChanged(string text)
+    {
+        PostToUi(() =>
+        {
+            var isErr = text.StartsWith("播放错误", StringComparison.Ordinal) ||
+                        text.StartsWith("启动失败", StringComparison.Ordinal);
+            _standbyView?.UpdateStatus(text, isErr);
+        });
+    }
+
+    private void ShowOsdTransient(string? overrideStatus = null, TimeSpan? previewPosition = null)
+    {
+        PostToUi(() =>
+        {
+            if (_player is null || _osdView is null || !_isVideoActive) return;
+
+            _osdView.Update(_player.GetPlaybackInfo(), overrideStatus, previewPosition);
+            _osdView.Show();
+            StartOsdRefreshTimer();
+
+            _osdAutoHideTimer?.Dispose();
+            if (_lastTransportState != PlaybackTransportState.PausedPlayback)
+            {
+                _osdAutoHideTimer = new System.Threading.Timer(_ => PostToUi(HideOsd), null, 4000, Timeout.Infinite);
+            }
+        });
+    }
+
+    private void ShowOsdPersistent()
+    {
+        PostToUi(() =>
+        {
+            if (_player is null || _osdView is null || !_isVideoActive) return;
+            _osdAutoHideTimer?.Dispose();
+            _osdView.Update(_player.GetPlaybackInfo());
+            _osdView.Show();
+            StartOsdRefreshTimer();
+        });
+    }
+
+    private void HideOsd()
+    {
+        _osdAutoHideTimer?.Dispose();
+        _osdAutoHideTimer = null;
+        _osdRefreshTimer?.Dispose();
+        _osdRefreshTimer = null;
+        _osdView?.Hide();
+    }
+
+    private void StartOsdRefreshTimer()
+    {
+        if (_osdRefreshTimer is not null) return;
+        _osdRefreshTimer = new System.Threading.Timer(_ =>
+        {
+            PostToUi(() =>
+            {
+                if (_osdView is { IsVisible: true } && _player is not null && _isVideoActive && _pendingSeekTarget is null)
+                {
+                    _osdView.Update(_player.GetPlaybackInfo());
+                }
+            });
+        }, null, 500, 500);
+    }
+
+    private static string FormatShort(TimeSpan ts)
+    {
+        var h = (int)ts.TotalHours;
+        return h > 0 ? $"{h:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
     }
 
     private void PostToUi(Action action)
@@ -224,6 +400,9 @@ internal sealed class Program : NUIApplication
 
     protected override void OnTerminate()
     {
+        HideOsd();
+        _seekDebounceTimer?.Dispose();
+
         try
         {
             _receiver?.StopAsync().GetAwaiter().GetResult();

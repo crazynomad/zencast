@@ -25,6 +25,7 @@ public sealed class ZencastReceiver : IDisposable
     public string LogsUrl => $"{BaseUrl}/logs";
     public string CastPageUrl => $"{BaseUrl}/cast";
     public bool SsdpActive => _ssdpServer?.IsBound ?? false;
+    public event Action<string>? FriendlyNameChanged;
 
     public ZencastReceiver(CastOptions options, IMediaPlayerBackend player, CastLogStore? logs = null)
     {
@@ -32,7 +33,30 @@ public sealed class ZencastReceiver : IDisposable
         Logs = logs ?? new CastLogStore();
         ResolvedIp = options.ResolveAdvertiseIp();
         _proxy = new MediaProxyHandler(Logs);
-        _httpServer = new DlnaHttpServer(options, ResolvedIp, player, _proxy, Logs);
+        _httpServer = new DlnaHttpServer(options, ResolvedIp, player, _proxy, Logs, UpdateFriendlyNameAsync);
+    }
+
+    public async Task UpdateFriendlyNameAsync(string newName, CancellationToken ct = default)
+    {
+        var trimmed = newName?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return;
+        }
+
+        if (trimmed!.Length > 48)
+        {
+            trimmed = trimmed.Substring(0, 48);
+        }
+
+        _options.FriendlyName = trimmed;
+        Logs.Info("Zencast", $"FriendlyName updated -> '{trimmed}'");
+        FriendlyNameChanged?.Invoke(trimmed);
+
+        if (_ssdpServer is not null)
+        {
+            await _ssdpServer.AnnounceNowAsync(ct);
+        }
     }
 
     public async Task StartAsync(CancellationToken ct = default)
