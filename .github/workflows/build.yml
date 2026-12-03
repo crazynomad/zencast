@@ -1,0 +1,64 @@
+name: Build & Test Zencast
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  core-and-desktop:
+    name: Build & Test Core + DesktopHost
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore Zencast.sln
+
+      - name: Build solution
+        run: dotnet build Zencast.sln -c Release --no-restore
+
+      - name: Run unit & integration tests
+        run: dotnet test Zencast.sln -c Release --no-build --verbosity normal
+
+  tizen-tpk:
+    name: Build Tizen TPK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Tizen .NET workload
+        run: |
+          if curl -fsSL https://raw.githubusercontent.com/Samsung/Tizen.NET/main/workload/scripts/workload-install.sh -o /tmp/workload-install.sh; then
+            chmod +x /tmp/workload-install.sh
+            sudo /tmp/workload-install.sh
+          else
+            dotnet workload install tizen
+          fi
+
+      - name: Build Zencast.TizenApp (.tpk)
+        run: dotnet build src/Zencast.TizenApp/Zencast.TizenApp.csproj -c Release
+
+      - name: List generated TPK artifacts
+        run: find src/Zencast.TizenApp/bin/Release -name "*.tpk" -ls
+
+      - name: Upload TPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zencast-tizen-tpk
+          path: src/Zencast.TizenApp/bin/Release/**/*.tpk
+          if-no-files-found: error

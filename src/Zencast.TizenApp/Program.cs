@@ -1,0 +1,180 @@
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
+using Zencast.Core;
+using Zencast.Core.Logging;
+
+namespace Zencast.TizenApp;
+
+internal sealed class Program : NUIApplication
+{
+    private readonly CastLogStore _logs = new();
+    private SynchronizationContext? _uiContext;
+    private TizenPlayerBackend? _player;
+    private ZencastReceiver? _receiver;
+    private TextLabel? _statusLabel;
+    private TextLabel? _infoLabel;
+
+    protected override void OnCreate()
+    {
+        base.OnCreate();
+        _uiContext = SynchronizationContext.Current;
+
+        var window = Window.Instance;
+        window.BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 1.0f);
+        window.KeyEvent += OnWindowKeyEvent;
+
+        var root = new View
+        {
+            WidthResizePolicy = ResizePolicyType.FillToParent,
+            HeightResizePolicy = ResizePolicyType.FillToParent,
+            BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 1.0f)
+        };
+
+        var titleLabel = new TextLabel("Zencast · 三星电视中文投屏接收端")
+        {
+            TextColor = Color.White,
+            PointSize = 42.0f,
+            Position = new Position(96, 90),
+            Size = new Size(1600, 70)
+        };
+
+        _infoLabel = new TextLabel("正在初始化网络与 DLNA 服务...")
+        {
+            TextColor = new Color(0.68f, 0.78f, 0.90f, 1.0f),
+            PointSize = 26.0f,
+            MultiLine = true,
+            Position = new Position(96, 185),
+            Size = new Size(1600, 220)
+        };
+
+        _statusLabel = new TextLabel("待机中：等待手机 App 投屏")
+        {
+            TextColor = new Color(0.40f, 0.85f, 0.55f, 1.0f),
+            PointSize = 28.0f,
+            MultiLine = true,
+            Position = new Position(96, 430),
+            Size = new Size(1600, 120)
+        };
+
+        root.Add(titleLabel);
+        root.Add(_infoLabel);
+        root.Add(_statusLabel);
+        window.Add(root);
+
+        _player = new TizenPlayerBackend(window, _uiContext, _logs, UpdateStatusText);
+        var options = new CastOptions
+        {
+            FriendlyName = "Zencast Samsung TV",
+            HttpPort = 8088
+        };
+
+        _receiver = new ZencastReceiver(options, _player, _logs);
+        _ = StartReceiverAsync();
+    }
+
+    private async Task StartReceiverAsync()
+    {
+        if (_receiver is null) return;
+
+        try
+        {
+            await _receiver.StartAsync();
+            var info =
+                $"设备名称: Zencast Samsung TV\n" +
+                $"局域网 IP: {_receiver.ResolvedIp}\n" +
+                $"SSDP 状态: {(_receiver.SsdpActive ? "已监听 UDP 1900" : "UDP 1900 受限 (可用浏览器 /cast 推链)")}\n" +
+                $"实时日志: {_receiver.LogsUrl}\n" +
+                $"手动推链: {_receiver.CastPageUrl}";
+
+            PostToUi(() =>
+            {
+                if (_infoLabel is not null)
+                {
+                    _infoLabel.Text = info;
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            _logs.Error("TizenApp", $"Receiver startup failed: {ex.Message}");
+            UpdateStatusText($"启动失败: {ex.Message}");
+        }
+    }
+
+    private void OnWindowKeyEvent(object? sender, Window.KeyEventArgs e)
+    {
+        if (e.Key.State != Key.StateType.Down || _player is null) return;
+
+        switch (e.Key.KeyPressedName)
+        {
+            case "XF86AudioPlay":
+                _ = _player.PlayAsync(CancellationToken.None);
+                break;
+            case "XF86AudioPause":
+                _ = _player.PauseAsync(CancellationToken.None);
+                break;
+            case "XF86AudioStop":
+                _ = _player.StopAsync(CancellationToken.None);
+                break;
+            case "XF86Back":
+            case "Escape":
+                Exit();
+                break;
+        }
+    }
+
+    private void UpdateStatusText(string text)
+    {
+        PostToUi(() =>
+        {
+            if (_statusLabel is not null)
+            {
+                _statusLabel.Text = text;
+            }
+        });
+    }
+
+    private void PostToUi(Action action)
+    {
+        if (_uiContext is null)
+        {
+            action();
+            return;
+        }
+
+        _uiContext.Post(_ => action(), null);
+    }
+
+    protected override void OnPause()
+    {
+        _logs.Info("Lifecycle", "App paused / suspended");
+        base.OnPause();
+    }
+
+    protected override void OnResume()
+    {
+        _logs.Info("Lifecycle", "App resumed");
+        base.OnResume();
+    }
+
+    protected override void OnTerminate()
+    {
+        try
+        {
+            _receiver?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Ignore shutdown errors
+        }
+
+        _player?.Dispose();
+        base.OnTerminate();
+    }
+
+    private static void Main(string[] args)
+    {
+        var app = new Program();
+        app.Run(args);
+    }
+}

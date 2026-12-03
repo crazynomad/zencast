@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns="http://tizen.org/ns/packages" api-version="8" package="org.zencast.tv" version="0.1.0">
+  <profile name="tv-samsung" />
+  <ui-application appid="org.zencast.tv"
+                  exec="Zencast.TizenApp.dll"
+                  type="dotnet"
+                  multiple="false"
+                  taskmanage="true"
+                  nodisplay="false"
+                  launch_mode="single">
+    <label>Zencast</label>
+    <icon>org.zencast.tv.png</icon>
+    <metadata key="http://samsung.com/tv/metadata/multitasking.support" value="true" />
+  </ui-application>
+  <privileges>
+    <privilege>http://tizen.org/privilege/internet</privilege>
+    <privilege>http://tizen.org/privilege/network.get</privilege>
+  </privileges>
+  <feature name="http://tizen.org/feature/screen.size.all" />
+</manifest>

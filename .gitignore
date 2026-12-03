@@ -1,0 +1,27 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+TestResults/
+*.trx
+*.coverage
+PublishProfiles/
+
+# Tizen
+*.tpk
+*.wgt
+*.p12
+.tproject
+Debug/
+Release/
+tpk/
+
+# macOS / Editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
