@@ -17,6 +17,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private readonly SynchronizationContext? _uiContext;
     private readonly CastLogStore _logs;
     private readonly Action<string>? _onStatusChanged;
+    private readonly Action<bool>? _onVideoActiveChanged;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _controlLock = new(1, 1);
 
@@ -32,12 +33,14 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         Window window,
         SynchronizationContext? uiContext,
         CastLogStore logs,
-        Action<string>? onStatusChanged = null)
+        Action<string>? onStatusChanged = null,
+        Action<bool>? onVideoActiveChanged = null)
     {
         _window = window;
         _uiContext = uiContext;
         _logs = logs;
         _onStatusChanged = onStatusChanged;
+        _onVideoActiveChanged = onVideoActiveChanged;
     }
 
     public async Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
@@ -46,6 +49,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         try
         {
             _logs.Info("TizenPlayer", $"Loading via local proxy: {originalUrl}");
+            NotifyVideoActive(false);
             NotifyStatus($"正在加载: {originalUrl}");
 
             await RunOnUiThreadAsync(async () =>
@@ -107,6 +111,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                     }
 
                     _logs.Info("TizenPlayer", "Playback started");
+                    NotifyVideoActive(true);
                     NotifyStatus("正在播放");
                 }
 
@@ -167,6 +172,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 }
 
                 _logs.Info("TizenPlayer", "Playback stopped");
+                NotifyVideoActive(false);
                 NotifyStatus("待机中：等待手机或浏览器投屏");
                 return Task.CompletedTask;
             });
@@ -277,6 +283,15 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
         var player = new Player();
         player.Display = new Display(_window);
+        try
+        {
+            player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox;
+            player.DisplaySettings.IsVisible = true;
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"DisplaySettings config warning: {ex.Message}");
+        }
         player.Volume = _volume / 100f;
         player.Muted = _muted;
 
@@ -287,6 +302,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 _state = PlaybackTransportState.Stopped;
             }
             _logs.Info("TizenPlayer", "Playback completed");
+            NotifyVideoActive(false);
             NotifyStatus("播放完成，待机中");
         };
 
@@ -299,6 +315,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 _state = PlaybackTransportState.Stopped;
             }
             _logs.Error("TizenPlayer", $"Player error: {msg}");
+            NotifyVideoActive(false);
             NotifyStatus($"播放错误: {msg}");
         };
 
@@ -330,6 +347,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     }
 
     private void NotifyStatus(string status) => _onStatusChanged?.Invoke(status);
+    private void NotifyVideoActive(bool active) => _onVideoActiveChanged?.Invoke(active);
 
     public void Dispose()
     {

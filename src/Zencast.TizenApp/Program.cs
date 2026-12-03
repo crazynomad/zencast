@@ -14,8 +14,15 @@ internal sealed class Program : NUIApplication
     private SynchronizationContext? _uiContext;
     private TizenPlayerBackend? _player;
     private ZencastReceiver? _receiver;
+    private View? _standbyView;
+    private TextLabel? _pauseBanner;
     private TextLabel? _statusLabel;
     private TextLabel? _infoLabel;
+    private bool _isVideoActive;
+
+    public Program() : base("", WindowMode.Transparent)
+    {
+    }
 
     protected override void OnCreate()
     {
@@ -27,10 +34,10 @@ internal sealed class Program : NUIApplication
 #else
         var window = Window.Instance;
 #endif
-        window.BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 1.0f);
+        window.BackgroundColor = Color.Transparent;
         window.KeyEvent += OnWindowKeyEvent;
 
-        var root = new View
+        _standbyView = new View
         {
             WidthResizePolicy = ResizePolicyType.FillToParent,
             HeightResizePolicy = ResizePolicyType.FillToParent,
@@ -63,12 +70,26 @@ internal sealed class Program : NUIApplication
             Size = new Size(1600, 120, 0)
         };
 
-        root.Add(titleLabel);
-        root.Add(_infoLabel);
-        root.Add(_statusLabel);
-        window.Add(root);
+        _standbyView.Add(titleLabel);
+        _standbyView.Add(_infoLabel);
+        _standbyView.Add(_statusLabel);
 
-        _player = new TizenPlayerBackend(window, _uiContext, _logs, UpdateStatusText);
+        _pauseBanner = new TextLabel("已暂停 · 按播放键继续，按返回键回到待机")
+        {
+            TextColor = Color.White,
+            BackgroundColor = new Color(0.05f, 0.06f, 0.09f, 0.78f),
+            PointSize = 24.0f,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Position = new Position(60, 60, 0),
+            Size = new Size(680, 64, 0)
+        };
+        _pauseBanner.Hide();
+
+        window.Add(_standbyView);
+        window.Add(_pauseBanner);
+
+        _player = new TizenPlayerBackend(window, _uiContext, _logs, UpdateStatusText, OnVideoActiveChanged);
         var options = new CastOptions
         {
             FriendlyName = "Zencast Samsung TV",
@@ -125,9 +146,34 @@ internal sealed class Program : NUIApplication
                 break;
             case "XF86Back":
             case "Escape":
-                Exit();
+                if (_isVideoActive)
+                {
+                    _ = _player.StopAsync(CancellationToken.None);
+                }
+                else
+                {
+                    Exit();
+                }
                 break;
         }
+    }
+
+    private void OnVideoActiveChanged(bool active)
+    {
+        PostToUi(() =>
+        {
+            _isVideoActive = active;
+            if (active)
+            {
+                _standbyView?.Hide();
+                _pauseBanner?.Hide();
+            }
+            else
+            {
+                _pauseBanner?.Hide();
+                _standbyView?.Show();
+            }
+        });
     }
 
     private void UpdateStatusText(string text)
@@ -137,6 +183,18 @@ internal sealed class Program : NUIApplication
             if (_statusLabel is not null)
             {
                 _statusLabel.Text = text;
+            }
+
+            if (_pauseBanner is not null)
+            {
+                if (_isVideoActive && text == "已暂停")
+                {
+                    _pauseBanner.Show();
+                }
+                else
+                {
+                    _pauseBanner.Hide();
+                }
             }
         });
     }
