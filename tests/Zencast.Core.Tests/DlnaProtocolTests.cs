@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Xml.Linq;
+using Xunit;
 using Zencast.Core;
 using Zencast.Core.Dlna;
 using Zencast.Core.Logging;
