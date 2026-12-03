@@ -30,7 +30,8 @@ zencast/
 ├── tests/
 │   └── Zencast.Core.Tests/    # xUnit 单元测试与 HTTP/SOAP 集成测试
 ├── docs/
-│   └── architecture.md        # 架构设计与国内视频适配说明
+│   ├── architecture.md        # 架构设计与国内视频适配说明
+│   └── research.md            # 竞品分析、Tizen 5.0–9.0 兼容矩阵与国内 App DLNA 调研
 ├── .github/workflows/
 │   └── build.yml              # CI：编译测试 Core+Desktop，并自动构建 .tpk Artifact
 ├── Zencast.sln                # 通用开发与测试解决方案（无需 Tizen Workload）
@@ -68,6 +69,8 @@ dotnet run --project src/Zencast.DesktopHost -- --name "Zencast Mac" --port 8088
 ---
 
 ## Phase 1 真机 PoC 验收清单
+
+> 兼容性说明：关于覆盖 **Tizen 5.0/5.5–9.0+** 老款与新款三星电视的 API/TFM 兼容方案，以及 B 站/爱奇艺/腾讯/优酷 DLNA 怪癖与差距分析，详见 [技术与生态调研报告](docs/research.md)。
 
 - [ ] **UDP 1900 端口复用**：确认 `.tpk` 在三星真机上使用 `SO_REUSEADDR` 能稳定收到同网段手机发出的 SSDP `M-SEARCH` 组播包（`/logs` 中可见发现日志）。
 - [ ] **入站 TCP 8088 可达性**：确认手机/电脑浏览器可以直接打开 `http://<电视IP>:8088/logs` 和 `/description.xml`，未被电视系统防火墙拦截。

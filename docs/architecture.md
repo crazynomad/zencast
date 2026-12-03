@@ -1,5 +1,7 @@
 # Zencast 架构设计
 
+> 延伸阅读：竞品对比、Tizen 5.0–9.0+ 版本兼容矩阵、国内四大视频 App DLNA 协议怪癖及 Phase 1 骨架差距分析，请参阅 [技术与生态调研报告](research.md)。
+
 ## 1. 总体架构
 
 Zencast 采用 **协议核心与平台壳完全解耦** 的分层架构，核心业务逻辑（约 80%）沉淀在纯 .NET 8、零外部依赖的 `Zencast.Core` 中，平台层仅负责 UI 呈现与播放器引擎桥接。
@@ -62,6 +64,9 @@ flowchart LR
   - 完成 `Zencast.Core`（SSDP + UPnP AVTransport/RenderingControl + 本地防盗链代理 + 网页日志/推链测试页）。
   - 完成 `DesktopHost` 本机联调与 `TizenApp` 最小 NUI 播放壳。
   - 通过 GitHub Actions 自动化构建与测试，产出 `.tpk` 供真机验收。
+- **Phase 1.5（基于调研的加固阶段）：Tizen 5.0+ 兼容与四大国内 App 协议适配**
+  - 将 `Zencast.Core` 扩展至 `netstandard2.0`，补充 `tizen50`（API 5）通用兼容包，覆盖 2019 年起的三星 Tizen 5.0/5.5–9.0+ 机型。
+  - 强化 `/proxy`（M3U8 清单实时重写、手动 302 重定向保留头、分平台 UA/域名规则）与 SOAP/HTTP 容错（未转义 `&`、`chunked`、`100-continue`、播放器状态互斥锁）。
 - **Phase 2：中文生态深度增强**
   - 支持 M3U8 清单实时重写（将分片路径也经由 `/proxy` 转发，并注入 Header）。
   - 支持外挂中文字幕（SRT/ASS/WebVTT）加载与电视端 OSD 进度条/选集提示。
