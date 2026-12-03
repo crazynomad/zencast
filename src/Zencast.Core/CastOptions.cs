@@ -23,7 +23,7 @@ public sealed class CastOptions
     {
         if (!string.IsNullOrWhiteSpace(AdvertiseIp))
         {
-            return AdvertiseIp.Trim();
+            return AdvertiseIp!.Trim();
         }
 
         try

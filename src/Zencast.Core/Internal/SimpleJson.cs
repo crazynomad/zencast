@@ -1,0 +1,251 @@
+using System.Globalization;
+using System.Text;
+using Zencast.Core.Logging;
+using Zencast.Core.Player;
+
+namespace Zencast.Core.Internal;
+
+/// <summary>
+/// Zero-dependency JSON serialization and extraction helpers compatible with netstandard2.0 and net8.0.
+/// </summary>
+internal static class SimpleJson
+{
+    public static string Escape(string? value)
+    {
+        if (value is null)
+        {
+            return "null";
+        }
+
+        var sb = new StringBuilder(value.Length + 2);
+        sb.Append('"');
+
+        foreach (var ch in value)
+        {
+            switch (ch)
+            {
+                case '"':
+                    sb.Append("\\\"");
+                    break;
+                case '\\':
+                    sb.Append("\\\\");
+                    break;
+                case '\b':
+                    sb.Append("\\b");
+                    break;
+                case '\f':
+                    sb.Append("\\f");
+                    break;
+                case '\n':
+                    sb.Append("\\n");
+                    break;
+                case '\r':
+                    sb.Append("\\r");
+                    break;
+                case '\t':
+                    sb.Append("\\t");
+                    break;
+                default:
+                    if (ch < 0x20)
+                    {
+                        sb.Append("\\u");
+                        sb.Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        sb.Append(ch);
+                    }
+                    break;
+            }
+        }
+
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    public static string SerializePlaybackInfo(PlaybackInfo? playback)
+    {
+        if (playback is null)
+        {
+            return "null";
+        }
+
+        var sb = new StringBuilder(256);
+        sb.Append('{');
+        sb.Append("\"state\":").Append(Escape(playback.State.ToString())).Append(',');
+        sb.Append("\"currentUri\":").Append(Escape(playback.CurrentUri)).Append(',');
+        sb.Append("\"currentMetadata\":").Append(Escape(playback.CurrentMetadata)).Append(',');
+        sb.Append("\"duration\":").Append(Escape(playback.Duration.ToString("c", CultureInfo.InvariantCulture))).Append(',');
+        sb.Append("\"position\":").Append(Escape(playback.Position.ToString("c", CultureInfo.InvariantCulture))).Append(',');
+        sb.Append("\"volume\":").Append(playback.Volume.ToString(CultureInfo.InvariantCulture)).Append(',');
+        sb.Append("\"muted\":").Append(playback.Muted ? "true" : "false").Append(',');
+        sb.Append("\"lastError\":").Append(Escape(playback.LastError));
+        sb.Append('}');
+        return sb.ToString();
+    }
+
+    public static string SerializeLogsPayload(PlaybackInfo? playback, IReadOnlyList<CastLogEntry> logs)
+    {
+        var sb = new StringBuilder(512);
+        sb.Append("{\"playback\":");
+        sb.Append(SerializePlaybackInfo(playback));
+        sb.Append(",\"logs\":[");
+
+        for (var i = 0; i < logs.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(',');
+            }
+
+            var entry = logs[i];
+            sb.Append('{');
+            sb.Append("\"timestamp\":").Append(Escape(entry.Timestamp.ToString("O", CultureInfo.InvariantCulture))).Append(',');
+            sb.Append("\"level\":").Append(Escape(entry.Level)).Append(',');
+            sb.Append("\"category\":").Append(Escape(entry.Category)).Append(',');
+            sb.Append("\"message\":").Append(Escape(entry.Message));
+            sb.Append('}');
+        }
+
+        sb.Append("]}");
+        return sb.ToString();
+    }
+
+    public static string SerializeHealthPayload(string device, string baseUrl, PlaybackInfo playback)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append('{');
+        sb.Append("\"status\":\"ok\",");
+        sb.Append("\"device\":").Append(Escape(device)).Append(',');
+        sb.Append("\"baseUrl\":").Append(Escape(baseUrl)).Append(',');
+        sb.Append("\"playback\":").Append(SerializePlaybackInfo(playback));
+        sb.Append('}');
+        return sb.ToString();
+    }
+
+    public static bool TryExtractStringProperty(string json, string propertyName, out string value)
+    {
+        value = string.Empty;
+        if (string.IsNullOrWhiteSpace(json) || string.IsNullOrEmpty(propertyName))
+        {
+            return false;
+        }
+
+        var index = 0;
+        while (index < json.Length)
+        {
+            if (json[index] != '"')
+            {
+                index++;
+                continue;
+            }
+
+            if (!TryReadJsonString(json, ref index, out var key))
+            {
+                return false;
+            }
+
+            SkipWhitespace(json, ref index);
+            if (index < json.Length && json[index] == ':')
+            {
+                index++;
+                SkipWhitespace(json, ref index);
+                if (string.Equals(key, propertyName, StringComparison.Ordinal))
+                {
+                    return index < json.Length && json[index] == '"' && TryReadJsonString(json, ref index, out value);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void SkipWhitespace(string text, ref int index)
+    {
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+        {
+            index++;
+        }
+    }
+
+    private static bool TryReadJsonString(string json, ref int index, out string result)
+    {
+        result = string.Empty;
+        if (index >= json.Length || json[index] != '"')
+        {
+            return false;
+        }
+
+        index++;
+        var sb = new StringBuilder();
+        while (index < json.Length)
+        {
+            var ch = json[index++];
+            if (ch == '"')
+            {
+                result = sb.ToString();
+                return true;
+            }
+
+            if (ch != '\\')
+            {
+                sb.Append(ch);
+                continue;
+            }
+
+            if (index >= json.Length)
+            {
+                return false;
+            }
+
+            var esc = json[index++];
+            switch (esc)
+            {
+                case '"':
+                    sb.Append('"');
+                    break;
+                case '\\':
+                    sb.Append('\\');
+                    break;
+                case '/':
+                    sb.Append('/');
+                    break;
+                case 'b':
+                    sb.Append('\b');
+                    break;
+                case 'f':
+                    sb.Append('\f');
+                    break;
+                case 'n':
+                    sb.Append('\n');
+                    break;
+                case 'r':
+                    sb.Append('\r');
+                    break;
+                case 't':
+                    sb.Append('\t');
+                    break;
+                case 'u':
+                    if (index + 4 > json.Length)
+                    {
+                        return false;
+                    }
+
+                    var hex = json.Substring(index, 4);
+                    if (!int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var codePoint))
+                    {
+                        return false;
+                    }
+
+                    sb.Append((char)codePoint);
+                    index += 4;
+                    break;
+                default:
+                    sb.Append(esc);
+                    break;
+            }
+        }
+
+        return false;
+    }
+}

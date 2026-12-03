@@ -30,7 +30,7 @@ jobs:
         run: dotnet test Zencast.sln -c Release --no-build --verbosity normal
 
   tizen-tpk:
-    name: Build Tizen TPK
+    name: Build Tizen TPK (Tizen 5.0+ Universal)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -41,17 +41,11 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install Tizen .NET workload
-        run: |
-          if curl -fsSL https://raw.githubusercontent.com/Samsung/Tizen.NET/main/workload/scripts/workload-install.sh -o /tmp/workload-install.sh; then
-            chmod +x /tmp/workload-install.sh
-            sudo /tmp/workload-install.sh
-          else
-            dotnet workload install tizen
-          fi
+      - name: Restore Zencast.TizenApp
+        run: dotnet restore src/Zencast.TizenApp/Zencast.TizenApp.csproj
 
       - name: Build Zencast.TizenApp (.tpk)
-        run: dotnet build src/Zencast.TizenApp/Zencast.TizenApp.csproj -c Release
+        run: dotnet build src/Zencast.TizenApp/Zencast.TizenApp.csproj -c Release --no-restore
 
       - name: List generated TPK artifacts
         run: find src/Zencast.TizenApp/bin/Release -name "*.tpk" -ls

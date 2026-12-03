@@ -8,12 +8,16 @@ namespace Zencast.Core;
 /// <summary>
 /// Main coordinator wiring SSDP discovery, DLNA HTTP/SOAP control, local anti-hotlink proxy, and player backend.
 /// </summary>
-public sealed class ZencastReceiver : IAsyncDisposable
+public sealed class ZencastReceiver : IDisposable
+#if !NETSTANDARD2_0
+    , IAsyncDisposable
+#endif
 {
     private readonly CastOptions _options;
     private readonly MediaProxyHandler _proxy;
     private readonly DlnaHttpServer _httpServer;
     private SsdpServer? _ssdpServer;
+    private int _stopped;
 
     public CastLogStore Logs { get; }
     public string ResolvedIp { get; }
@@ -40,14 +44,35 @@ public sealed class ZencastReceiver : IAsyncDisposable
         await _ssdpServer.StartAsync(ct);
     }
 
-    public async ValueTask DisposeAsync()
+    public async Task StopAsync()
     {
-        if (_ssdpServer is not null)
+        if (Interlocked.Exchange(ref _stopped, 1) != 0)
         {
-            await _ssdpServer.DisposeAsync();
+            return;
         }
 
-        await _httpServer.DisposeAsync();
+        if (_ssdpServer is not null)
+        {
+            await _ssdpServer.StopAsync();
+        }
+
+        await _httpServer.StopAsync();
         _proxy.Dispose();
     }
+
+    public void Dispose()
+    {
+        try
+        {
+            StopAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Ignore shutdown errors
+        }
+    }
+
+#if !NETSTANDARD2_0
+    public async ValueTask DisposeAsync() => await StopAsync();
+#endif
 }

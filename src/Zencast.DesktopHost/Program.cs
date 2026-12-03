@@ -27,6 +27,7 @@ for (var i = 0; i < args.Length; i++)
             {
                 "mpv" => DesktopPlayerMode.Mpv,
                 "vlc" => DesktopPlayerMode.Vlc,
+                "iina" => DesktopPlayerMode.Iina,
                 _ => DesktopPlayerMode.None
             };
             break;

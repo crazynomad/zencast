@@ -16,11 +16,11 @@ public static class SoapParser
     {
         if (!string.IsNullOrWhiteSpace(soapActionHeader))
         {
-            var trimmed = soapActionHeader.Trim().Trim('"');
+            var trimmed = soapActionHeader!.Trim().Trim('"');
             var hashIndex = trimmed.LastIndexOf('#');
             if (hashIndex >= 0 && hashIndex < trimmed.Length - 1)
             {
-                return trimmed[(hashIndex + 1)..];
+                return trimmed.Substring(hashIndex + 1);
             }
         }
 
@@ -68,8 +68,9 @@ public static class SoapParser
             return TimeSpan.Zero;
         }
 
-        var trimmed = value.Trim();
-        if (TimeSpan.TryParseExact(trimmed, [@"h\:mm\:ss", @"hh\:mm\:ss", @"h\:mm\:ss\.fff", @"hh\:mm\:ss\.fff"], CultureInfo.InvariantCulture, out var parsed))
+        var trimmed = value!.Trim();
+        var formats = new[] { @"h\:mm\:ss", @"hh\:mm\:ss", @"h\:mm\:ss\.fff", @"hh\:mm\:ss\.fff" };
+        if (TimeSpan.TryParseExact(trimmed, formats, CultureInfo.InvariantCulture, out var parsed))
         {
             return parsed;
         }

@@ -12,7 +12,9 @@
   - UDP `239.255.255.250:1900` SSDP 组播发现（支持 `SO_REUSEADDR` 端口复用，定时发送 `ssdp:alive` / `ssdp:byebye`）。
   - 兼容手机端 B 站、爱奇艺、腾讯视频、优酷、夸克、网盘等中文 App 的标准 DLNA 投屏。
 - **内置本地 HTTP 防盗链反向代理 (`/proxy`)**
-  - 针对国内视频 CDN（如 `bilivideo.com` / `bilivideo.cn` / `iqiyi.com` / `youku.com` / `quark.cn` 等）自动补全 `Referer` / `User-Agent`，完整透传 `Range`（支持拖拽进度）与 `302` 重定向，流式转发不占内存。
+  - 针对国内视频 CDN（如 `bilivideo.com` / `bilivideo.cn` / `iqiyi.com` / `youku.com` / `quark.cn` / `miguvideo.com` 等）自动补全 `Referer` / `User-Agent`，完整透传 `Range`（支持拖拽进度）与 `302` 重定向，并自动重写 `.m3u8` 相对/绝对分片与密钥路径，流式转发不占内存。
+- **跨代三星电视通用兼容（Tizen 5.0+ / API 5+）**
+  - `Zencast.Core` 支持 `netstandard2.0` + `net8.0` 双目标，`Zencast.TizenApp` 默认构建 Tizen 5.0+（API 5）通用 `.tpk`，前向兼容 2019 年起的三星 Tizen 5.0/5.5 至 9.0+ 智能电视。
 - **开箱即用的网页调试控制台**
   - `http://<IP>:8088/logs`：实时自动刷新的深色网页日志台（无需电视插线或折腾 `sdb dlog`）。
   - `http://<IP>:8088/cast`：浏览器手动推链测试页，不依赖 SSDP 即可单独验证代理与播放链路。
@@ -24,8 +26,8 @@
 ```text
 zencast/
 ├── src/
-│   ├── Zencast.Core/          # 纯 .NET 8 核心库（零第三方依赖：SSDP/UPnP/SOAP/代理/日志）
-│   ├── Zencast.DesktopHost/   # Mac/Win/Linux 本机联调宿主（支持 none/mpv/vlc）
+│   ├── Zencast.Core/          # 零第三方依赖核心库（netstandard2.0 + net8.0：SSDP/UPnP/SOAP/M3U8代理/日志）
+│   ├── Zencast.DesktopHost/   # Mac/Win/Linux 本机联调宿主（支持 none/mpv/vlc/iina）
 │   └── Zencast.TizenApp/      # 三星 Tizen .NET NUI 薄壳（调用 Tizen.Multimedia.Player 硬解）
 ├── tests/
 │   └── Zencast.Core.Tests/    # xUnit 单元测试与 HTTP/SOAP 集成测试
@@ -55,7 +57,7 @@ dotnet run --project src/Zencast.DesktopHost -- --name "Zencast Mac" --port 8088
 - `--name <名称>`：投屏列表显示名称（默认 `Zencast TV`）
 - `--port <端口>`：HTTP/SOAP/代理服务端口（默认 `8088`）
 - `--ip <局域网IP>`：手动指定对外广播的局域网 IP（默认自动识别）
-- `--player <none|mpv|vlc>`：`none` 仅模拟播放状态并输出日志（默认），`mpv` / `vlc` 会直接拉起本地播放器硬解或软解播放代理流
+- `--player <none|mpv|vlc|iina>`：`none` 仅模拟播放状态并输出日志（默认），`mpv` / `vlc` / `iina` 会直接拉起本地播放器硬解或软解播放代理流
 
 3. 手机连接同一 Wi-Fi，打开 B 站 / 网盘等 App 点击投屏即可搜索到 `Zencast Mac`；也可在浏览器打开 `http://127.0.0.1:8088/logs` 查看实时日志，或打开 `/cast` 手动贴入视频 URL 测试。
 

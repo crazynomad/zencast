@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
+using Zencast.Core.Internal;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
@@ -12,7 +12,10 @@ namespace Zencast.Core.Dlna;
 /// <summary>
 /// Lightweight zero-dependency HTTP/1.1 server for UPnP XML, SOAP control, /proxy, /logs, and /cast.
 /// </summary>
-public sealed class DlnaHttpServer : IAsyncDisposable
+public sealed class DlnaHttpServer : IDisposable
+#if !NETSTANDARD2_0
+    , IAsyncDisposable
+#endif
 {
     private readonly CastOptions _options;
     private readonly string _advertiseIp;
@@ -25,6 +28,7 @@ public sealed class DlnaHttpServer : IAsyncDisposable
     private Task? _acceptLoop;
     private string _nextUri = string.Empty;
     private string _nextMetadata = string.Empty;
+    private int _stopped;
 
     public int BoundPort { get; private set; }
     public string BaseUrl => $"http://{_advertiseIp}:{BoundPort}";
@@ -61,11 +65,22 @@ public sealed class DlnaHttpServer : IAsyncDisposable
     {
         if (_listener is null) return;
 
+#if !NET8_0_OR_GREATER
+        using var stopReg = ct.Register(() =>
+        {
+            try { _listener?.Stop(); } catch { }
+        });
+#endif
+
         while (!ct.IsCancellationRequested)
         {
             try
             {
+#if NET8_0_OR_GREATER
                 var client = await _listener.AcceptTcpClientAsync(ct);
+#else
+                var client = await _listener.AcceptTcpClientAsync();
+#endif
                 _ = Task.Run(() => HandleClientAsync(client, ct), ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -90,7 +105,7 @@ public sealed class DlnaHttpServer : IAsyncDisposable
             try
             {
                 client.NoDelay = true;
-                await using var stream = client.GetStream();
+                using var stream = client.GetStream();
 
                 var request = await ReadHttpRequestAsync(stream, ct);
                 if (request is null)
@@ -109,13 +124,7 @@ public sealed class DlnaHttpServer : IAsyncDisposable
 
                 if (request.Method == "GET" && string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase))
                 {
-                    var health = JsonSerializer.Serialize(new
-                    {
-                        status = "ok",
-                        device = _options.FriendlyName,
-                        baseUrl = BaseUrl,
-                        playback = _player.GetPlaybackInfo()
-                    });
+                    var health = SimpleJson.SerializeHealthPayload(_options.FriendlyName, BaseUrl, _player.GetPlaybackInfo());
                     await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", health, ct);
                     return;
                 }
@@ -173,7 +182,8 @@ public sealed class DlnaHttpServer : IAsyncDisposable
                         : $"uuid:{Guid.NewGuid():D}";
                     var headers =
                         $"HTTP/1.1 200 OK\r\nSID: {sid}\r\nTIMEOUT: Second-1800\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+                    var headerBytes = Encoding.ASCII.GetBytes(headers);
+                    await stream.WriteAsync(headerBytes, 0, headerBytes.Length, ct);
                     return;
                 }
 
@@ -245,6 +255,11 @@ public sealed class DlnaHttpServer : IAsyncDisposable
                 {
                     var playbackUrl = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, rawUri);
                     _logs.Info("AVTransport", $"SetAVTransportURI -> {rawUri}");
+                    if (!string.IsNullOrWhiteSpace(metadata))
+                    {
+                        var preview = metadata!.Length > 240 ? metadata.Substring(0, 240) + "..." : metadata;
+                        _logs.Info("AVTransport", $"Metadata -> {preview}");
+                    }
                     await _player.LoadAsync(playbackUrl, rawUri, metadata, ct);
                 }
 
@@ -401,7 +416,7 @@ public sealed class DlnaHttpServer : IAsyncDisposable
             {
                 var rawVol = SoapParser.ExtractArgument(request.Body, "DesiredVolume");
                 var vol = int.TryParse(rawVol, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-                    ? Math.Clamp(parsed, 0, 100)
+                    ? Math.Max(0, Math.Min(100, parsed))
                     : 50;
                 _logs.Info("RenderingControl", $"SetVolume -> {vol}");
                 await _player.SetVolumeAsync(vol, ct);
@@ -442,17 +457,9 @@ public sealed class DlnaHttpServer : IAsyncDisposable
         if (request.Method == "POST")
         {
             string? url = null;
-            try
+            if (SimpleJson.TryExtractStringProperty(request.Body, "url", out var extractedUrl))
             {
-                using var doc = JsonDocument.Parse(request.Body);
-                if (doc.RootElement.TryGetProperty("url", out var urlElem))
-                {
-                    url = urlElem.GetString()?.Trim();
-                }
-            }
-            catch
-            {
-                // Ignore invalid JSON
+                url = extractedUrl.Trim();
             }
 
             if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
@@ -462,9 +469,9 @@ public sealed class DlnaHttpServer : IAsyncDisposable
                 return;
             }
 
-            var proxied = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, url);
+            var proxied = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, url!);
             _logs.Info("ManualCast", $"Web push -> {url}");
-            await _player.LoadAsync(proxied, url, null, ct);
+            await _player.LoadAsync(proxied, url!, null, ct);
             await _player.PlayAsync(ct);
 
             await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8",
@@ -545,15 +552,15 @@ public sealed class DlnaHttpServer : IAsyncDisposable
             $"Content-Length: {bodyBytes.Length}\r\n" +
             "Connection: close\r\n\r\n";
         var headerBytes = Encoding.ASCII.GetBytes(headerText);
-        await stream.WriteAsync(headerBytes, ct);
-        await stream.WriteAsync(bodyBytes, ct);
+        await stream.WriteAsync(headerBytes, 0, headerBytes.Length, ct);
+        await stream.WriteAsync(bodyBytes, 0, bodyBytes.Length, ct);
         await stream.FlushAsync(ct);
     }
 
     private static string StripQuery(string target)
     {
         var idx = target.IndexOf('?');
-        return idx >= 0 ? target[..idx] : target;
+        return idx >= 0 ? target.Substring(0, idx) : target;
     }
 
     private sealed record HttpRequestData(
@@ -570,7 +577,7 @@ public sealed class DlnaHttpServer : IAsyncDisposable
 
         while (headerEndIndex < 0)
         {
-            var read = await stream.ReadAsync(single, ct);
+            var read = await stream.ReadAsync(single, 0, single.Length, ct);
             if (read == 0)
             {
                 return null;
@@ -590,13 +597,13 @@ public sealed class DlnaHttpServer : IAsyncDisposable
 
         var headerBytes = buffer.GetRange(0, headerEndIndex).ToArray();
         var headerText = Encoding.ASCII.GetString(headerBytes);
-        var lines = headerText.Split("\r\n", StringSplitOptions.None);
+        var lines = headerText.Split(new[] { "\r\n" }, StringSplitOptions.None);
         if (lines.Length == 0)
         {
             return null;
         }
 
-        var requestLineParts = lines[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        var requestLineParts = lines[0].Split(new[] { ' ' }, 3, StringSplitOptions.RemoveEmptyEntries);
         if (requestLineParts.Length < 2)
         {
             return null;
@@ -610,8 +617,8 @@ public sealed class DlnaHttpServer : IAsyncDisposable
         {
             var colon = lines[i].IndexOf(':');
             if (colon <= 0) continue;
-            var name = lines[i][..colon].Trim();
-            var value = lines[i][(colon + 1)..].Trim();
+            var name = lines[i].Substring(0, colon).Trim();
+            var value = lines[i].Substring(colon + 1).Trim();
             headers[name] = value;
         }
 
@@ -634,7 +641,7 @@ public sealed class DlnaHttpServer : IAsyncDisposable
             var offset = toCopy;
             while (offset < contentLength)
             {
-                var read = await stream.ReadAsync(bodyBytes.AsMemory(offset, contentLength - offset), ct);
+                var read = await stream.ReadAsync(bodyBytes, offset, contentLength - offset, ct);
                 if (read == 0) break;
                 offset += read;
             }
@@ -657,8 +664,13 @@ public sealed class DlnaHttpServer : IAsyncDisposable
         return -1;
     }
 
-    public async ValueTask DisposeAsync()
+    public async Task StopAsync()
     {
+        if (Interlocked.Exchange(ref _stopped, 1) != 0)
+        {
+            return;
+        }
+
         _cts.Cancel();
         try { _listener?.Stop(); } catch { }
         if (_acceptLoop is not null)
@@ -667,4 +679,20 @@ public sealed class DlnaHttpServer : IAsyncDisposable
         }
         _cts.Dispose();
     }
+
+    public void Dispose()
+    {
+        try
+        {
+            StopAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Ignore shutdown errors
+        }
+    }
+
+#if !NETSTANDARD2_0
+    public async ValueTask DisposeAsync() => await StopAsync();
+#endif
 }

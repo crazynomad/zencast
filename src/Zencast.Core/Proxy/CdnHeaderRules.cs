@@ -11,23 +11,26 @@ public static class CdnHeaderRules
     private sealed record Rule(string[] HostSuffixes, string? Referer, string UserAgent);
 
     private static readonly Rule[] Rules =
-    [
-        new(["bilivideo.com", "bilivideo.cn", "bilibili.com", "hdslb.com", "akamaized.net"],
+    {
+        new(new[] { "bilivideo.com", "bilivideo.cn", "bilibili.com", "hdslb.com", "akamaized.net" },
             "https://www.bilibili.com/",
             DefaultDesktopUserAgent),
-        new(["iqiyi.com", "qiyi.com", "71.am", "qy.net"],
+        new(new[] { "iqiyi.com", "qiyi.com", "71.am", "qy.net" },
             "https://www.iqiyi.com/",
             DefaultDesktopUserAgent),
-        new(["youku.com", "alicdn.com", "ykimg.com"],
+        new(new[] { "youku.com", "alicdn.com", "ykimg.com" },
             "https://www.youku.com/",
             DefaultDesktopUserAgent),
-        new(["v.qq.com", "qq.com", "gtimg.com", "myqcloud.com"],
+        new(new[] { "v.qq.com", "qq.com", "gtimg.com", "myqcloud.com" },
             "https://v.qq.com/",
             DefaultDesktopUserAgent),
-        new(["quark.cn", "uc.cn", "aliyundrive.com", "alipan.com"],
+        new(new[] { "quark.cn", "uc.cn", "aliyundrive.com", "alipan.com" },
             "https://pan.quark.cn/",
+            DefaultDesktopUserAgent),
+        new(new[] { "miguvideo.com", "migu.cn" },
+            null,
             DefaultDesktopUserAgent)
-    ];
+    };
 
     public static IReadOnlyDictionary<string, string> GetHeadersForUrl(Uri uri)
     {
@@ -44,7 +47,7 @@ public static class CdnHeaderRules
                 headers["User-Agent"] = rule.UserAgent;
                 if (!string.IsNullOrEmpty(rule.Referer))
                 {
-                    headers["Referer"] = rule.Referer;
+                    headers["Referer"] = rule.Referer!;
                 }
                 break;
             }

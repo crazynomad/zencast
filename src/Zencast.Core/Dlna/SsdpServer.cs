@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using Zencast.Core.Logging;
 
@@ -8,7 +9,10 @@ namespace Zencast.Core.Dlna;
 /// <summary>
 /// UDP multicast SSDP responder & periodic advertiser (239.255.255.250:1900) with SO_REUSEADDR.
 /// </summary>
-public sealed class SsdpServer : IAsyncDisposable
+public sealed class SsdpServer : IDisposable
+#if !NETSTANDARD2_0
+    , IAsyncDisposable
+#endif
 {
     public const string MulticastAddress = "239.255.255.250";
     public const int MulticastPort = 1900;
@@ -21,6 +25,7 @@ public sealed class SsdpServer : IAsyncDisposable
     private Socket? _socket;
     private Task? _listenTask;
     private Task? _announceTask;
+    private int _stopped;
 
     public bool IsBound { get; private set; }
 
@@ -37,7 +42,27 @@ public sealed class SsdpServer : IAsyncDisposable
         {
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            socket.ExclusiveAddressUse = false;
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                try
+                {
+                    // SO_REUSEPORT (Linux = 15, macOS = 512) helps coexist with system UPnP services on UDP 1900.
+                    var reusePortOption = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? 0x0200 : 15;
+                    socket.SetSocketOption(SocketOptionLevel.Socket, (SocketOptionName)reusePortOption, 1);
+                }
+                catch
+                {
+                    // Ignore if unsupported on host OS
+                }
+            }
+            try
+            {
+                socket.ExclusiveAddressUse = false;
+            }
+            catch
+            {
+                // Ignore on platforms where ExclusiveAddressUse is unsupported
+            }
             socket.Bind(new IPEndPoint(IPAddress.Any, MulticastPort));
             socket.SetSocketOption(
                 SocketOptionLevel.IP,
@@ -67,12 +92,20 @@ public sealed class SsdpServer : IAsyncDisposable
 
         var buffer = new byte[4096];
         var remoteEp = new IPEndPoint(IPAddress.Any, 0);
+        using var closeReg = ct.Register(() =>
+        {
+            try { _socket?.Dispose(); } catch { }
+        });
 
         while (!ct.IsCancellationRequested)
         {
             try
             {
+#if NET8_0_OR_GREATER
                 var result = await _socket.ReceiveFromAsync(buffer, SocketFlags.None, remoteEp, ct);
+#else
+                var result = await _socket.ReceiveFromAsync(new ArraySegment<byte>(buffer), SocketFlags.None, remoteEp);
+#endif
                 var message = Encoding.UTF8.GetString(buffer, 0, result.ReceivedBytes);
                 if (!message.StartsWith("M-SEARCH", StringComparison.OrdinalIgnoreCase))
                 {
@@ -85,7 +118,7 @@ public sealed class SsdpServer : IAsyncDisposable
                     continue;
                 }
 
-                var matchedTargets = GetMatchedTargets(st);
+                var matchedTargets = GetMatchedTargets(st!);
                 if (matchedTargets.Count == 0)
                 {
                     continue;
@@ -107,7 +140,11 @@ public sealed class SsdpServer : IAsyncDisposable
                         $"USN: {usn}\r\n\r\n";
 
                     var bytes = Encoding.ASCII.GetBytes(response);
+#if NET8_0_OR_GREATER
                     await _socket.SendToAsync(bytes, SocketFlags.None, result.RemoteEndPoint, ct);
+#else
+                    await _socket.SendToAsync(new ArraySegment<byte>(bytes), SocketFlags.None, result.RemoteEndPoint);
+#endif
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -165,19 +202,24 @@ public sealed class SsdpServer : IAsyncDisposable
             sb.Append($"USN: {usn}\r\n\r\n");
 
             var bytes = Encoding.ASCII.GetBytes(sb.ToString());
+#if NET8_0_OR_GREATER
             await _socket.SendToAsync(bytes, SocketFlags.None, multicastEp, ct);
+#else
+            await _socket.SendToAsync(new ArraySegment<byte>(bytes), SocketFlags.None, multicastEp);
+#endif
         }
     }
 
     private IReadOnlyList<string> AllNotificationTypes() =>
-    [
+    new[]
+    {
         "upnp:rootdevice",
         _options.Udn,
         UpnpDescriptions.MediaRendererDeviceType,
         UpnpDescriptions.AvTransportServiceType,
         UpnpDescriptions.RenderingControlServiceType,
         UpnpDescriptions.ConnectionManagerServiceType
-    ];
+    };
 
     private IReadOnlyList<string> GetMatchedTargets(string st)
     {
@@ -190,11 +232,11 @@ public sealed class SsdpServer : IAsyncDisposable
         {
             if (string.Equals(st, nt, StringComparison.OrdinalIgnoreCase))
             {
-                return [nt];
+                return new[] { nt };
             }
         }
 
-        return [];
+        return Array.Empty<string>();
     }
 
     private string BuildUsn(string target) =>
@@ -211,18 +253,23 @@ public sealed class SsdpServer : IAsyncDisposable
             var idx = line.IndexOf(':');
             if (idx <= 0) continue;
 
-            var name = line[..idx].Trim();
+            var name = line.Substring(0, idx).Trim();
             if (string.Equals(name, headerName, StringComparison.OrdinalIgnoreCase))
             {
-                return line[(idx + 1)..].Trim();
+                return line.Substring(idx + 1).Trim();
             }
         }
 
         return null;
     }
 
-    public async ValueTask DisposeAsync()
+    public async Task StopAsync()
     {
+        if (Interlocked.Exchange(ref _stopped, 1) != 0)
+        {
+            return;
+        }
+
         try
         {
             if (IsBound && _socket is not null)
@@ -251,4 +298,20 @@ public sealed class SsdpServer : IAsyncDisposable
 
         _cts.Dispose();
     }
+
+    public void Dispose()
+    {
+        try
+        {
+            StopAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Ignore shutdown errors
+        }
+    }
+
+#if !NETSTANDARD2_0
+    public async ValueTask DisposeAsync() => await StopAsync();
+#endif
 }

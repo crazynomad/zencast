@@ -1,3 +1,6 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Tizen.Multimedia;
 using Tizen.NUI;
 using Zencast.Core.Logging;
@@ -15,6 +18,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private readonly CastLogStore _logs;
     private readonly Action<string>? _onStatusChanged;
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _controlLock = new(1, 1);
 
     private Player? _player;
     private PlaybackTransportState _state = PlaybackTransportState.NoMediaPresent;
@@ -38,128 +42,168 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     public async Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
     {
-        _logs.Info("TizenPlayer", $"Loading via local proxy: {originalUrl}");
-        NotifyStatus($"正在加载: {originalUrl}");
-
-        await RunOnUiThreadAsync(async () =>
+        await _controlLock.WaitAsync(ct);
+        try
         {
-            EnsurePlayer();
-            if (_player is null) return;
+            _logs.Info("TizenPlayer", $"Loading via local proxy: {originalUrl}");
+            NotifyStatus($"正在加载: {originalUrl}");
 
-            if (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready)
+            await RunOnUiThreadAsync(async () =>
             {
-                _player.Stop();
-            }
+                EnsurePlayer();
+                if (_player is null) return;
 
-            if (_player.State != PlayerState.Idle)
-            {
-                _player.Unprepare();
-            }
-
-            lock (_lock)
-            {
-                _currentUri = originalUrl;
-                _metadata = metadataXml;
-                _lastError = null;
-                _state = PlaybackTransportState.Transitioning;
-            }
-
-            _player.SetSource(new MediaUriSource(playbackUrl));
-            await _player.PrepareAsync();
-
-            lock (_lock)
-            {
-                _state = PlaybackTransportState.Stopped;
-            }
-
-            _logs.Info("TizenPlayer", "Prepared successfully");
-            NotifyStatus("已就绪，等待起播...");
-        });
-    }
-
-    public Task PlayAsync(CancellationToken ct)
-    {
-        return RunOnUiThreadAsync(() =>
-        {
-            if (_player is null) return Task.CompletedTask;
-
-            if (_player.State == PlayerState.Ready || _player.State == PlayerState.Paused)
-            {
-                _player.Start();
-                lock (_lock)
+                if (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready)
                 {
-                    _state = PlaybackTransportState.Playing;
+                    _player.Stop();
                 }
 
-                _logs.Info("TizenPlayer", "Playback started");
-                NotifyStatus("正在播放");
-            }
-
-            return Task.CompletedTask;
-        });
-    }
-
-    public Task PauseAsync(CancellationToken ct)
-    {
-        return RunOnUiThreadAsync(() =>
-        {
-            if (_player is not null && _player.State == PlayerState.Playing)
-            {
-                _player.Pause();
-                lock (_lock)
+                if (_player.State != PlayerState.Idle)
                 {
-                    _state = PlaybackTransportState.PausedPlayback;
+                    _player.Unprepare();
                 }
 
-                _logs.Info("TizenPlayer", "Playback paused");
-                NotifyStatus("已暂停");
-            }
+                lock (_lock)
+                {
+                    _currentUri = originalUrl;
+                    _metadata = metadataXml;
+                    _lastError = null;
+                    _state = PlaybackTransportState.Transitioning;
+                }
 
-            return Task.CompletedTask;
-        });
+                _player.SetSource(new MediaUriSource(playbackUrl));
+                await _player.PrepareAsync();
+
+                lock (_lock)
+                {
+                    _state = PlaybackTransportState.Stopped;
+                }
+
+                _logs.Info("TizenPlayer", "Prepared successfully");
+                NotifyStatus("已就绪，等待起播...");
+            });
+        }
+        finally
+        {
+            _controlLock.Release();
+        }
     }
 
-    public Task StopAsync(CancellationToken ct)
+    public async Task PlayAsync(CancellationToken ct)
     {
-        return RunOnUiThreadAsync(() =>
+        await _controlLock.WaitAsync(ct);
+        try
         {
-            if (_player is not null &&
-                (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
+            await RunOnUiThreadAsync(() =>
             {
-                _player.Stop();
-                _player.Unprepare();
-            }
+                if (_player is null) return Task.CompletedTask;
 
-            lock (_lock)
-            {
-                _state = PlaybackTransportState.Stopped;
-            }
+                if (_player.State == PlayerState.Ready || _player.State == PlayerState.Paused)
+                {
+                    _player.Start();
+                    lock (_lock)
+                    {
+                        _state = PlaybackTransportState.Playing;
+                    }
 
-            _logs.Info("TizenPlayer", "Playback stopped");
-            NotifyStatus("待机中：等待手机或浏览器投屏");
-            return Task.CompletedTask;
-        });
+                    _logs.Info("TizenPlayer", "Playback started");
+                    NotifyStatus("正在播放");
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            _controlLock.Release();
+        }
     }
 
-    public Task SeekAsync(TimeSpan position, CancellationToken ct)
+    public async Task PauseAsync(CancellationToken ct)
     {
-        return RunOnUiThreadAsync(async () =>
+        await _controlLock.WaitAsync(ct);
+        try
         {
-            if (_player is null) return;
-            if (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready)
+            await RunOnUiThreadAsync(() =>
             {
-                var ms = (int)Math.Max(0, position.TotalMilliseconds);
-                await _player.SetPlayPositionAsync(ms, false);
-                _logs.Info("TizenPlayer", $"Seeked to {position}");
-            }
-        });
+                if (_player is not null && _player.State == PlayerState.Playing)
+                {
+                    _player.Pause();
+                    lock (_lock)
+                    {
+                        _state = PlaybackTransportState.PausedPlayback;
+                    }
+
+                    _logs.Info("TizenPlayer", "Playback paused");
+                    NotifyStatus("已暂停");
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            _controlLock.Release();
+        }
+    }
+
+    public async Task StopAsync(CancellationToken ct)
+    {
+        await _controlLock.WaitAsync(ct);
+        try
+        {
+            await RunOnUiThreadAsync(() =>
+            {
+                if (_player is not null &&
+                    (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
+                {
+                    _player.Stop();
+                    _player.Unprepare();
+                }
+
+                lock (_lock)
+                {
+                    _state = PlaybackTransportState.Stopped;
+                }
+
+                _logs.Info("TizenPlayer", "Playback stopped");
+                NotifyStatus("待机中：等待手机或浏览器投屏");
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            _controlLock.Release();
+        }
+    }
+
+    public async Task SeekAsync(TimeSpan position, CancellationToken ct)
+    {
+        await _controlLock.WaitAsync(ct);
+        try
+        {
+            await RunOnUiThreadAsync(async () =>
+            {
+                if (_player is null) return;
+                if (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready)
+                {
+                    var ms = (int)Math.Max(0, position.TotalMilliseconds);
+                    await _player.SetPlayPositionAsync(ms, false);
+                    _logs.Info("TizenPlayer", $"Seeked to {position}");
+                }
+            });
+        }
+        finally
+        {
+            _controlLock.Release();
+        }
     }
 
     public Task SetVolumeAsync(int volume, CancellationToken ct)
     {
         return RunOnUiThreadAsync(() =>
         {
-            var clamped = Math.Clamp(volume, 0, 100);
+            var clamped = Math.Max(0, Math.Min(100, volume));
             lock (_lock)
             {
                 _volume = clamped;
@@ -268,13 +312,13 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             return action();
         }
 
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _uiContext.Post(async _ =>
         {
             try
             {
                 await action();
-                tcs.TrySetResult();
+                tcs.TrySetResult(true);
             }
             catch (Exception ex)
             {
@@ -301,6 +345,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         finally
         {
             _player = null;
+            _controlLock.Dispose();
         }
     }
 }

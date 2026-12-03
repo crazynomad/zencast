@@ -91,6 +91,46 @@ public sealed class DlnaProtocolTests
     }
 
     [Fact]
+    public void M3u8Rewriter_RewritesRelativeSegmentsAndKeyUri()
+    {
+        const string playlist = """
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:10
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin?token=xyz"
+#EXTINF:10.0,
+1093669693_0-0.ts?msisdn=abc&encrypt=111
+#EXTINF:10.0,
+https://cdn.example.com/seg2.ts?a=1&b=2
+#EXT-X-ENDLIST
+""";
+        var baseUri = new Uri("http://mgsp-hs.vod.miguvideo.com:8088/depository/asset/media/master.mp4.m3u8?foo=bar");
+        const string prefix = "http://127.0.0.1:8088/proxy?url=";
+
+        var rewritten = M3u8Rewriter.Rewrite(playlist, baseUri, prefix);
+        var lines = rewritten.Split('\n');
+
+        var keyLine = Array.Find(lines, l => l.StartsWith("#EXT-X-KEY:", StringComparison.Ordinal));
+        Assert.NotNull(keyLine);
+        Assert.Contains(prefix, keyLine);
+        var keyStart = keyLine!.IndexOf("URI=\"", StringComparison.Ordinal) + 5;
+        var keyEnd = keyLine.IndexOf('"', keyStart);
+        var proxiedKeyUrl = keyLine.Substring(keyStart, keyEnd - keyStart);
+        Assert.True(MediaProxyHandler.TryExtractTargetUrl(new Uri(proxiedKeyUrl).PathAndQuery, out var extractedKey));
+        Assert.Equal("http://mgsp-hs.vod.miguvideo.com:8088/depository/asset/media/key.bin?token=xyz", extractedKey);
+
+        var seg1 = Array.Find(lines, l => l.StartsWith(prefix, StringComparison.Ordinal) && l.Contains("1093669693_0-0.ts"));
+        Assert.NotNull(seg1);
+        Assert.True(MediaProxyHandler.TryExtractTargetUrl(new Uri(seg1!).PathAndQuery, out var extractedSeg1));
+        Assert.Equal("http://mgsp-hs.vod.miguvideo.com:8088/depository/asset/media/1093669693_0-0.ts?msisdn=abc&encrypt=111", extractedSeg1);
+
+        var seg2 = Array.Find(lines, l => l.StartsWith(prefix, StringComparison.Ordinal) && l.Contains("seg2.ts"));
+        Assert.NotNull(seg2);
+        Assert.True(MediaProxyHandler.TryExtractTargetUrl(new Uri(seg2!).PathAndQuery, out var extractedSeg2));
+        Assert.Equal("https://cdn.example.com/seg2.ts?a=1&b=2", extractedSeg2);
+    }
+
+    [Fact]
     public async Task DlnaHttpServer_HandlesHealthDescriptionAndSoapControl()
     {
         var options = new CastOptions
@@ -140,6 +180,24 @@ public sealed class DlnaProtocolTests
         Assert.Equal(HttpStatusCode.OK, soapResp.StatusCode);
         Assert.Equal("https://example.com/movie.mp4?k=1&v=2", backend.LastOriginalUrl);
         Assert.StartsWith($"http://127.0.0.1:{server.BoundPort}/proxy?url=", backend.LastPlaybackUrl);
+
+        var logsJson = await http.GetStringAsync("/api/logs");
+        using (var logsDoc = System.Text.Json.JsonDocument.Parse(logsJson))
+        {
+            Assert.True(logsDoc.RootElement.TryGetProperty("playback", out var playbackEl));
+            Assert.Equal("https://example.com/movie.mp4?k=1&v=2", playbackEl.GetProperty("currentUri").GetString());
+            Assert.True(logsDoc.RootElement.TryGetProperty("logs", out var logsEl));
+            Assert.True(logsEl.GetArrayLength() > 0);
+        }
+
+        const string castBody = """{"url":"https:\/\/example.com\/ep1.mp4?a=1&title=\u4e2d\u6587\"test\""}""";
+        using var castReq = new HttpRequestMessage(HttpMethod.Post, "/cast")
+        {
+            Content = new StringContent(castBody, Encoding.UTF8, "application/json")
+        };
+        var castResp = await http.SendAsync(castReq);
+        Assert.Equal(HttpStatusCode.OK, castResp.StatusCode);
+        Assert.Equal("https://example.com/ep1.mp4?a=1&title=中文\"test\"", backend.LastOriginalUrl);
     }
 
     private sealed class FakePlayerBackend : IMediaPlayerBackend

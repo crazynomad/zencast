@@ -8,7 +8,8 @@ public enum DesktopPlayerMode
 {
     None,
     Mpv,
-    Vlc
+    Vlc,
+    Iina
 }
 
 /// <summary>
@@ -145,10 +146,15 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
     {
         try
         {
+            var iinaCli = File.Exists("/Applications/IINA.app/Contents/MacOS/iina-cli")
+                ? "/Applications/IINA.app/Contents/MacOS/iina-cli"
+                : "iina-cli";
+
             var (fileName, args) = _mode switch
             {
-                DesktopPlayerMode.Mpv => ("mpv", $"--force-window=yes \"{playbackUrl}\""),
+                DesktopPlayerMode.Mpv => ("mpv", $"--force-window=yes --no-ytdl \"{playbackUrl}\""),
                 DesktopPlayerMode.Vlc => ("vlc", $"\"{playbackUrl}\""),
+                DesktopPlayerMode.Iina => (iinaCli, $"--no-stdin --mpv-ytdl=no \"{playbackUrl}\""),
                 _ => (string.Empty, string.Empty)
             };
 

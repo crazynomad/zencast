@@ -45,8 +45,8 @@ public sealed class MediaProxyHandler : IDisposable
             return false;
         }
 
-        var query = requestTarget[(qIndex + 1)..];
-        foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        var query = requestTarget.Substring(qIndex + 1);
+        foreach (var part in query.Split(new[] { '&' }, StringSplitOptions.RemoveEmptyEntries))
         {
             var eqIndex = part.IndexOf('=');
             if (eqIndex <= 0)
@@ -54,10 +54,10 @@ public sealed class MediaProxyHandler : IDisposable
                 continue;
             }
 
-            var key = Uri.UnescapeDataString(part[..eqIndex]);
+            var key = Uri.UnescapeDataString(part.Substring(0, eqIndex));
             if (string.Equals(key, "url", StringComparison.OrdinalIgnoreCase))
             {
-                targetUrl = Uri.UnescapeDataString(part[(eqIndex + 1)..]);
+                targetUrl = Uri.UnescapeDataString(part.Substring(eqIndex + 1));
                 return Uri.TryCreate(targetUrl, UriKind.Absolute, out var parsed)
                        && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps);
             }
@@ -80,6 +80,7 @@ public sealed class MediaProxyHandler : IDisposable
         }
 
         var isHead = string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase);
+        var likelyM3u8 = M3u8Rewriter.IsM3u8Url(targetUri);
         using var upstreamReq = new HttpRequestMessage(isHead ? HttpMethod.Head : HttpMethod.Get, targetUri);
 
         foreach (var kv in CdnHeaderRules.GetHeadersForUrl(targetUri))
@@ -87,7 +88,7 @@ public sealed class MediaProxyHandler : IDisposable
             upstreamReq.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
         }
 
-        if (incomingHeaders.TryGetValue("Range", out var rangeValue) && !string.IsNullOrWhiteSpace(rangeValue))
+        if (!likelyM3u8 && incomingHeaders.TryGetValue("Range", out var rangeValue) && !string.IsNullOrWhiteSpace(rangeValue))
         {
             upstreamReq.Headers.TryAddWithoutValidation("Range", rangeValue);
         }
@@ -98,7 +99,53 @@ public sealed class MediaProxyHandler : IDisposable
             var statusCode = (int)upstreamResp.StatusCode;
             var reason = upstreamResp.ReasonPhrase ?? upstreamResp.StatusCode.ToString();
 
-            _logs.Info("Proxy", $"{method} {targetUri.Host}{targetUri.AbsolutePath} -> {statusCode}");
+            var ctHeader = upstreamResp.Content.Headers.ContentType?.ToString() ?? "unknown";
+            var finalUri = upstreamResp.RequestMessage?.RequestUri;
+            var redirectNote = finalUri is not null && !string.Equals(finalUri.Host, targetUri.Host, StringComparison.OrdinalIgnoreCase)
+                ? $", redirected={finalUri.Host}"
+                : string.Empty;
+            _logs.Info("Proxy", $"{method} {targetUri.Host}{targetUri.AbsolutePath} -> {statusCode} (ct={ctHeader}{redirectNote})");
+
+            var isM3u8 = !isHead && upstreamResp.IsSuccessStatusCode && (likelyM3u8 || M3u8Rewriter.IsM3u8ContentType(ctHeader));
+            if (isM3u8)
+            {
+#if NET8_0_OR_GREATER
+                var rawText = await upstreamResp.Content.ReadAsStringAsync(ct);
+#else
+                var rawText = await upstreamResp.Content.ReadAsStringAsync();
+#endif
+                var trimmedStart = rawText.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+                byte[] bodyBytes;
+                string responseContentType;
+
+                if (trimmedStart.StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+                {
+                    var baseUri = finalUri ?? targetUri;
+                    var proxyPrefix = incomingHeaders.TryGetValue("Host", out var host) && !string.IsNullOrWhiteSpace(host)
+                        ? $"http://{host}/proxy?url="
+                        : "/proxy?url=";
+                    var rewritten = M3u8Rewriter.Rewrite(rawText, baseUri, proxyPrefix);
+                    bodyBytes = Encoding.UTF8.GetBytes(rewritten);
+                    responseContentType = "application/vnd.apple.mpegurl; charset=utf-8";
+                    _logs.Info("Proxy", $"Rewrote M3U8 for {targetUri.Host} ({bodyBytes.Length} bytes)");
+                }
+                else
+                {
+                    bodyBytes = Encoding.UTF8.GetBytes(rawText);
+                    responseContentType = ctHeader == "unknown" ? "application/octet-stream" : ctHeader;
+                }
+
+                var m3u8Headers =
+                    "HTTP/1.1 200 OK\r\n" +
+                    "Connection: close\r\n" +
+                    $"Content-Type: {responseContentType}\r\n" +
+                    $"Content-Length: {bodyBytes.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n";
+                var m3u8HeaderBytes = Encoding.ASCII.GetBytes(m3u8Headers);
+                await clientStream.WriteAsync(m3u8HeaderBytes, 0, m3u8HeaderBytes.Length, ct);
+                await clientStream.WriteAsync(bodyBytes, 0, bodyBytes.Length, ct);
+                await clientStream.FlushAsync(ct);
+                return;
+            }
 
             var headerSb = new StringBuilder();
             headerSb.Append($"HTTP/1.1 {statusCode} {reason}\r\n");
@@ -134,11 +181,15 @@ public sealed class MediaProxyHandler : IDisposable
 
             headerSb.Append("\r\n");
             var headerBytes = Encoding.ASCII.GetBytes(headerSb.ToString());
-            await clientStream.WriteAsync(headerBytes, ct);
+            await clientStream.WriteAsync(headerBytes, 0, headerBytes.Length, ct);
 
             if (!isHead)
             {
-                await using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync(ct);
+#if NET8_0_OR_GREATER
+                using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync(ct);
+#else
+                using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync();
+#endif
                 await bodyStream.CopyToAsync(clientStream, 64 * 1024, ct);
             }
 
@@ -167,8 +218,8 @@ public sealed class MediaProxyHandler : IDisposable
         var payload = Encoding.UTF8.GetBytes(body);
         var headers = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n");
-        await stream.WriteAsync(headers, ct);
-        await stream.WriteAsync(payload, ct);
+        await stream.WriteAsync(headers, 0, headers.Length, ct);
+        await stream.WriteAsync(payload, 0, payload.Length, ct);
     }
 
     public void Dispose() => _httpClient.Dispose();

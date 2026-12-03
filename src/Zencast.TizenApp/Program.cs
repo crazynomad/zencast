@@ -1,3 +1,6 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using Zencast.Core;
@@ -19,7 +22,11 @@ internal sealed class Program : NUIApplication
         base.OnCreate();
         _uiContext = SynchronizationContext.Current;
 
+#if NET8_0_OR_GREATER
         var window = Window.Default;
+#else
+        var window = Window.Instance;
+#endif
         window.BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 1.0f);
         window.KeyEvent += OnWindowKeyEvent;
 
@@ -34,8 +41,8 @@ internal sealed class Program : NUIApplication
         {
             TextColor = Color.White,
             PointSize = 42.0f,
-            Position = new Position(96, 90),
-            Size = new Size(1600, 70)
+            Position = new Position(96, 90, 0),
+            Size = new Size(1600, 70, 0)
         };
 
         _infoLabel = new TextLabel("正在初始化网络与 DLNA 服务...")
@@ -43,8 +50,8 @@ internal sealed class Program : NUIApplication
             TextColor = new Color(0.68f, 0.78f, 0.90f, 1.0f),
             PointSize = 26.0f,
             MultiLine = true,
-            Position = new Position(96, 185),
-            Size = new Size(1600, 220)
+            Position = new Position(96, 185, 0),
+            Size = new Size(1600, 220, 0)
         };
 
         _statusLabel = new TextLabel("待机中：等待手机 App 投屏")
@@ -52,8 +59,8 @@ internal sealed class Program : NUIApplication
             TextColor = new Color(0.40f, 0.85f, 0.55f, 1.0f),
             PointSize = 28.0f,
             MultiLine = true,
-            Position = new Position(96, 430),
-            Size = new Size(1600, 120)
+            Position = new Position(96, 430, 0),
+            Size = new Size(1600, 120, 0)
         };
 
         root.Add(titleLabel);
@@ -161,7 +168,8 @@ internal sealed class Program : NUIApplication
     {
         try
         {
-            _receiver?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            _receiver?.StopAsync().GetAwaiter().GetResult();
+            _receiver?.Dispose();
         }
         catch
         {

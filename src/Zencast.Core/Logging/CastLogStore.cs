@@ -1,5 +1,5 @@
 using System.Net;
-using System.Text.Json;
+using Zencast.Core.Internal;
 using Zencast.Core.Player;
 
 namespace Zencast.Core.Logging;
@@ -53,17 +53,7 @@ public sealed class CastLogStore
 
     public string RenderJson(PlaybackInfo? playback = null)
     {
-        var payload = new
-        {
-            playback,
-            logs = GetSnapshot()
-        };
-
-        return JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            WriteIndented = false,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-        });
+        return SimpleJson.SerializeLogsPayload(playback, GetSnapshot());
     }
 
     public string RenderHtml(string deviceName, string baseUrl)
