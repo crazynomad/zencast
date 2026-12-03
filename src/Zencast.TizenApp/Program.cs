@@ -19,7 +19,7 @@ internal sealed class Program : NUIApplication
         base.OnCreate();
         _uiContext = SynchronizationContext.Current;
 
-        var window = Window.Instance;
+        var window = Window.Default;
         window.BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 1.0f);
         window.KeyEvent += OnWindowKeyEvent;
 
