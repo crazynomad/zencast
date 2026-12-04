@@ -238,10 +238,10 @@ internal sealed class StandbyView
         Root.Add(rightCard);
 
         // Footer shortcut hint bar
-        Root.Add(new TextLabel("遥控器快捷键：  [OK] 播放/暂停    [◀ / ▶] 快退/快进 10 秒    [▲ / ▼] 显示进度栏    [返回] 停止播放 / 再按退出")
+        Root.Add(new TextLabel("遥控器：[OK] 播放/暂停   [◀/▶] 快退/快进 10 秒   [▲/▼] 进度栏   [Info/0] 网速开关   [返回] 停止/退出")
         {
             TextColor = new Color(0.55f, 0.64f, 0.76f, 1.0f),
-            PointSize = Pt(19),
+            PointSize = Pt(18),
             HorizontalAlignment = HorizontalAlignment.Center,
             Position = Pos(96, 956),
             Size = Sz(1728, 44)

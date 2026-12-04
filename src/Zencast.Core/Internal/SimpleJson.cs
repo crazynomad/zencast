@@ -3,6 +3,7 @@ using System.Text;
 using Zencast.Core.Dlna;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
+using Zencast.Core.Proxy;
 
 namespace Zencast.Core.Internal;
 
@@ -113,13 +114,26 @@ internal static class SimpleJson
         return sb.ToString();
     }
 
-    public static string SerializeHealthPayload(string device, string baseUrl, PlaybackInfo playback)
+    public static string SerializeHealthPayload(
+        string device,
+        string baseUrl,
+        PlaybackInfo playback,
+        double speedBytesPerSec = 0,
+        bool showNetworkSpeed = true,
+        bool humorousBuffering = true)
     {
-        var sb = new StringBuilder(256);
+        var roundedSpeed = speedBytesPerSec > 0 ? (long)Math.Round(speedBytesPerSec) : 0L;
+        var sb = new StringBuilder(384);
         sb.Append('{');
         sb.Append("\"status\":\"ok\",");
         sb.Append("\"device\":").Append(Escape(device)).Append(',');
         sb.Append("\"baseUrl\":").Append(Escape(baseUrl)).Append(',');
+        sb.Append("\"speedBytesPerSec\":").Append(roundedSpeed.ToString(CultureInfo.InvariantCulture)).Append(',');
+        sb.Append("\"speedText\":").Append(Escape(TransferSpeedMeter.FormatSpeed(speedBytesPerSec))).Append(',');
+        sb.Append("\"settings\":{");
+        sb.Append("\"showNetworkSpeed\":").Append(showNetworkSpeed ? "true" : "false").Append(',');
+        sb.Append("\"humorousBuffering\":").Append(humorousBuffering ? "true" : "false");
+        sb.Append("},");
         sb.Append("\"playback\":").Append(SerializePlaybackInfo(playback));
         sb.Append('}');
         return sb.ToString();
@@ -209,6 +223,62 @@ internal static class SimpleJson
 
         return false;
     }
+
+    public static bool TryExtractBoolProperty(string json, string propertyName, out bool value)
+    {
+        value = false;
+        if (string.IsNullOrWhiteSpace(json) || string.IsNullOrEmpty(propertyName))
+        {
+            return false;
+        }
+
+        var index = 0;
+        while (index < json.Length)
+        {
+            if (json[index] != '"')
+            {
+                index++;
+                continue;
+            }
+
+            if (!TryReadJsonString(json, ref index, out var key))
+            {
+                return false;
+            }
+
+            SkipWhitespace(json, ref index);
+            if (index < json.Length && json[index] == ':')
+            {
+                index++;
+                SkipWhitespace(json, ref index);
+                if (string.Equals(key, propertyName, StringComparison.Ordinal))
+                {
+                    if (index + 4 <= json.Length &&
+                        string.Compare(json, index, "true", 0, 4, StringComparison.Ordinal) == 0 &&
+                        (index + 4 == json.Length || IsJsonDelimiter(json[index + 4])))
+                    {
+                        value = true;
+                        return true;
+                    }
+
+                    if (index + 5 <= json.Length &&
+                        string.Compare(json, index, "false", 0, 5, StringComparison.Ordinal) == 0 &&
+                        (index + 5 == json.Length || IsJsonDelimiter(json[index + 5])))
+                    {
+                        value = false;
+                        return true;
+                    }
+
+                    return false;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsJsonDelimiter(char ch) =>
+        char.IsWhiteSpace(ch) || ch == ',' || ch == '}' || ch == ']';
 
     private static void SkipWhitespace(string text, ref int index)
     {

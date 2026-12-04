@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,6 +8,7 @@ using Tizen.NUI;
 using Zencast.Core;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
+using Zencast.Core.Proxy;
 using Zencast.Core.Qr;
 using Zencast.TizenApp.Ui;
 
@@ -22,14 +24,29 @@ internal sealed class Program : NUIApplication
     private ZencastReceiver? _receiver;
     private StandbyView? _standbyView;
     private PlayerOsdView? _osdView;
+    private BufferingOverlayView? _bufferingView;
+    private SpeedBadgeView? _speedBadge;
+
     private System.Threading.Timer? _osdAutoHideTimer;
     private System.Threading.Timer? _osdRefreshTimer;
     private System.Threading.Timer? _seekDebounceTimer;
+    private System.Threading.Timer? _shimmerTimer;
+    private System.Threading.Timer? _loadingCopyTimer;
+    private System.Threading.Timer? _speedBadgeTimer;
 
     private bool _isVideoActive;
+    private bool _showNetworkSpeed = true;
+    private bool _humorousBuffering = true;
     private PlaybackTransportState _lastTransportState = PlaybackTransportState.NoMediaPresent;
     private TimeSpan? _pendingSeekTarget;
     private string? _settingsFilePath;
+
+    private bool _isLoading;
+    private string _loadingTitle = "准备播放中";
+    private string? _loadingPlatform;
+    private DateTimeOffset _loadingStartedUtc;
+    private DateTimeOffset? _rebufferingStartedUtc;
+    private int _lastRebufferPercent = 100;
 
     public Program() : base("", WindowMode.Transparent)
     {
@@ -48,12 +65,19 @@ internal sealed class Program : NUIApplication
         window.BackgroundColor = Color.Transparent;
         window.KeyEvent += OnWindowKeyEvent;
 
-        var initialName = LoadPersistedDeviceName();
+        var (initialName, showSpeed, humorous) = LoadPersistedSettings();
+        _showNetworkSpeed = showSpeed;
+        _humorousBuffering = humorous;
+
         _standbyView = new StandbyView(window.Size, initialName);
         _osdView = new PlayerOsdView(window.Size);
+        _bufferingView = new BufferingOverlayView(window.Size);
+        _speedBadge = new SpeedBadgeView(window.Size);
 
         window.Add(_standbyView.Root);
         window.Add(_osdView.Root);
+        window.Add(_bufferingView.Root);
+        window.Add(_speedBadge.Root);
 
         _player = new TizenPlayerBackend(
             window,
@@ -61,60 +85,125 @@ internal sealed class Program : NUIApplication
             _logs,
             OnPlayerStatusChanged,
             OnVideoActiveChanged,
-            OnPlaybackStateChanged);
+            OnPlaybackStateChanged,
+            OnLoadingChanged,
+            OnBufferingProgressChanged);
 
         var options = new CastOptions
         {
             FriendlyName = initialName,
-            HttpPort = 8088
+            HttpPort = 8088,
+            ShowNetworkSpeed = _showNetworkSpeed,
+            HumorousBuffering = _humorousBuffering
         };
 
         _receiver = new ZencastReceiver(options, _player, _logs);
         _receiver.FriendlyNameChanged += OnFriendlyNameChanged;
+        _receiver.SettingsChanged += OnDisplaySettingsChanged;
         _ = StartReceiverAsync();
     }
 
-    private string LoadPersistedDeviceName()
+    private (string FriendlyName, bool ShowNetworkSpeed, bool HumorousBuffering) LoadPersistedSettings()
     {
+        var name = DefaultDeviceName;
+        var showSpeed = true;
+        var humorous = true;
+
         try
         {
             var dataDir = Application.Current?.DirectoryInfo?.Data;
             if (!string.IsNullOrEmpty(dataDir))
             {
-                _settingsFilePath = System.IO.Path.Combine(dataDir, "device-name.txt");
+                _settingsFilePath = System.IO.Path.Combine(dataDir!, "settings.txt");
                 if (File.Exists(_settingsFilePath))
                 {
-                    var saved = File.ReadAllText(_settingsFilePath).Trim();
+                    foreach (var line in File.ReadAllLines(_settingsFilePath))
+                    {
+                        var eq = line.IndexOf('=');
+                        if (eq <= 0) continue;
+                        var key = line.Substring(0, eq).Trim();
+                        var val = line.Substring(eq + 1).Trim();
+                        switch (key)
+                        {
+                            case "friendlyName" when !string.IsNullOrEmpty(val):
+                                name = val;
+                                break;
+                            case "showNetworkSpeed" when bool.TryParse(val, out var parsedSpeed):
+                                showSpeed = parsedSpeed;
+                                break;
+                            case "humorousBuffering" when bool.TryParse(val, out var parsedHumor):
+                                humorous = parsedHumor;
+                                break;
+                        }
+                    }
+
+                    return (name, showSpeed, humorous);
+                }
+
+                // Migrate legacy device-name.txt if present
+                var legacyPath = System.IO.Path.Combine(dataDir!, "device-name.txt");
+                if (File.Exists(legacyPath))
+                {
+                    var saved = File.ReadAllText(legacyPath).Trim();
                     if (!string.IsNullOrEmpty(saved))
                     {
-                        return saved;
+                        name = saved;
                     }
+                    PersistSettings(name, showSpeed, humorous);
                 }
             }
         }
         catch (Exception ex)
         {
-            _logs.Warn("Settings", $"Failed to read saved device name: {ex.Message}");
+            _logs.Warn("Settings", $"Failed to read saved settings: {ex.Message}");
         }
 
-        return DefaultDeviceName;
+        return (name, showSpeed, humorous);
+    }
+
+    private void PersistSettings(string friendlyName, bool showNetworkSpeed, bool humorousBuffering)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(_settingsFilePath)) return;
+            var lines = new List<string>
+            {
+                $"friendlyName={friendlyName}",
+                $"showNetworkSpeed={(showNetworkSpeed ? "true" : "false")}",
+                $"humorousBuffering={(humorousBuffering ? "true" : "false")}"
+            };
+            File.WriteAllLines(_settingsFilePath!, lines);
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Settings", $"Failed to save settings: {ex.Message}");
+        }
     }
 
     private void OnFriendlyNameChanged(string newName)
     {
-        try
-        {
-            if (!string.IsNullOrEmpty(_settingsFilePath))
-            {
-                File.WriteAllText(_settingsFilePath!, newName);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logs.Warn("Settings", $"Failed to save device name: {ex.Message}");
-        }
-
+        PersistSettings(newName, _showNetworkSpeed, _humorousBuffering);
         PostToUi(() => _standbyView?.UpdateDeviceName(newName));
+    }
+
+    private void OnDisplaySettingsChanged(CastOptions options)
+    {
+        _showNetworkSpeed = options.ShowNetworkSpeed;
+        _humorousBuffering = options.HumorousBuffering;
+        PersistSettings(options.FriendlyName, _showNetworkSpeed, _humorousBuffering);
+
+        PostToUi(() =>
+        {
+            SyncSpeedBadgeState();
+            if (_isLoading)
+            {
+                RefreshInitialLoadingUi();
+            }
+            else if (_rebufferingStartedUtc.HasValue && _lastRebufferPercent < 100)
+            {
+                RefreshRebufferingUi(_lastRebufferPercent);
+            }
+        });
     }
 
     private async Task StartReceiverAsync()
@@ -227,6 +316,19 @@ internal sealed class Program : NUIApplication
                 }
                 break;
 
+            case "XF86Info":
+            case "0":
+                if (_receiver is not null)
+                {
+                    var nextShowSpeed = !_showNetworkSpeed;
+                    _ = _receiver.UpdateDisplaySettingsAsync(nextShowSpeed, null, CancellationToken.None);
+                    if (_isVideoActive)
+                    {
+                        ShowOsdTransient(nextShowSpeed ? "● 网速显示：已开启" : "● 网速显示：已关闭");
+                    }
+                }
+                break;
+
             case "XF86Back":
             case "Escape":
                 if (_isVideoActive)
@@ -268,6 +370,69 @@ internal sealed class Program : NUIApplication
         }, null, 350, Timeout.Infinite);
     }
 
+    private void OnLoadingChanged(bool isLoading, string? cleanTitle, string? originalUrl)
+    {
+        PostToUi(() =>
+        {
+            if (isLoading)
+            {
+                _isLoading = true;
+                _loadingTitle = string.IsNullOrWhiteSpace(cleanTitle) ? "正在准备影片" : cleanTitle!;
+                _loadingPlatform = PlaybackCopy.IdentifySourcePlatform(originalUrl);
+                _loadingStartedUtc = DateTimeOffset.UtcNow;
+                _rebufferingStartedUtc = null;
+                _lastRebufferPercent = 100;
+
+                var speedText = GetFormattedSpeed();
+                var copyLine = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, 0, 0, _humorousBuffering);
+                _bufferingView?.ShowInitialLoading(_loadingPlatform, _loadingTitle, copyLine, speedText, _showNetworkSpeed);
+                StartLoadingTimers();
+            }
+            else
+            {
+                _isLoading = false;
+                StopLoadingTimers();
+                if (!_rebufferingStartedUtc.HasValue)
+                {
+                    _bufferingView?.HideAll();
+                }
+            }
+        });
+    }
+
+    private void OnBufferingProgressChanged(int percent)
+    {
+        PostToUi(() =>
+        {
+            if (!_isVideoActive)
+            {
+                return;
+            }
+
+            if (percent < 100)
+            {
+                if (!_rebufferingStartedUtc.HasValue)
+                {
+                    _rebufferingStartedUtc = DateTimeOffset.UtcNow;
+                    StartRebufferRefreshTimer();
+                }
+
+                _lastRebufferPercent = Math.Max(0, Math.Min(99, percent));
+                RefreshRebufferingUi(_lastRebufferPercent);
+            }
+            else
+            {
+                _rebufferingStartedUtc = null;
+                _lastRebufferPercent = 100;
+                _bufferingView?.HideRebuffering();
+                if (!_isLoading)
+                {
+                    StopLoadingCopyTimer();
+                }
+            }
+        });
+    }
+
     private void OnVideoActiveChanged(bool active)
     {
         PostToUi(() =>
@@ -275,13 +440,27 @@ internal sealed class Program : NUIApplication
             _isVideoActive = active;
             if (active)
             {
+                _isLoading = false;
+                _rebufferingStartedUtc = null;
+                _lastRebufferPercent = 100;
+                StopLoadingTimers();
+                _bufferingView?.HideAll();
                 _standbyView?.Hide();
                 ShowOsdTransient();
+                SyncSpeedBadgeState();
             }
             else
             {
                 _pendingSeekTarget = null;
+                _rebufferingStartedUtc = null;
+                _lastRebufferPercent = 100;
                 HideOsd();
+                SyncSpeedBadgeState();
+                if (!_isLoading)
+                {
+                    StopLoadingTimers();
+                    _bufferingView?.HideAll();
+                }
                 _standbyView?.Show();
             }
         });
@@ -309,10 +488,119 @@ internal sealed class Program : NUIApplication
     {
         PostToUi(() =>
         {
-            var isErr = text.StartsWith("播放错误", StringComparison.Ordinal) ||
+            var isErr = text.StartsWith("播放失败", StringComparison.Ordinal) ||
+                        text.StartsWith("播放错误", StringComparison.Ordinal) ||
                         text.StartsWith("启动失败", StringComparison.Ordinal);
             _standbyView?.UpdateStatus(text, isErr);
         });
+    }
+
+    private void StartLoadingTimers()
+    {
+        StopLoadingTimers();
+
+        _shimmerTimer = new System.Threading.Timer(_ =>
+        {
+            PostToUi(() =>
+            {
+                if (_isLoading)
+                {
+                    _bufferingView?.StepShimmer();
+                }
+            });
+        }, null, 80, 80);
+
+        _loadingCopyTimer = new System.Threading.Timer(_ =>
+        {
+            PostToUi(() =>
+            {
+                if (_isLoading)
+                {
+                    RefreshInitialLoadingUi();
+                }
+                else if (_rebufferingStartedUtc.HasValue && _isVideoActive && _lastRebufferPercent < 100)
+                {
+                    RefreshRebufferingUi(_lastRebufferPercent);
+                }
+            });
+        }, null, 1000, 1000);
+    }
+
+    private void StartRebufferRefreshTimer()
+    {
+        if (_loadingCopyTimer is not null) return;
+        _loadingCopyTimer = new System.Threading.Timer(_ =>
+        {
+            PostToUi(() =>
+            {
+                if (_rebufferingStartedUtc.HasValue && _isVideoActive && _lastRebufferPercent < 100)
+                {
+                    RefreshRebufferingUi(_lastRebufferPercent);
+                }
+            });
+        }, null, 1000, 1000);
+    }
+
+    private void StopLoadingCopyTimer()
+    {
+        _loadingCopyTimer?.Dispose();
+        _loadingCopyTimer = null;
+    }
+
+    private void StopLoadingTimers()
+    {
+        _shimmerTimer?.Dispose();
+        _shimmerTimer = null;
+        StopLoadingCopyTimer();
+    }
+
+    private void RefreshInitialLoadingUi()
+    {
+        if (!_isLoading) return;
+        var elapsed = (int)Math.Max(0, (DateTimeOffset.UtcNow - _loadingStartedUtc).TotalSeconds);
+        var tick = elapsed / 3;
+        var copy = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, elapsed, tick, _humorousBuffering);
+        _bufferingView?.UpdateInitialLoading(_loadingPlatform, _loadingTitle, copy, GetFormattedSpeed(), _showNetworkSpeed);
+    }
+
+    private void RefreshRebufferingUi(int percent)
+    {
+        if (!_rebufferingStartedUtc.HasValue) return;
+        var elapsed = (int)Math.Max(0, (DateTimeOffset.UtcNow - _rebufferingStartedUtc.Value).TotalSeconds);
+        var tick = elapsed / 3;
+        var copy = PlaybackCopy.GetRebufferingLine(percent, elapsed, tick, _humorousBuffering);
+        _bufferingView?.ShowRebuffering(percent, copy, GetFormattedSpeed(), _showNetworkSpeed);
+    }
+
+    private void SyncSpeedBadgeState()
+    {
+        if (_isVideoActive && _showNetworkSpeed)
+        {
+            UpdateSpeedBadgeUi();
+            _speedBadge?.Show();
+            if (_speedBadgeTimer is null)
+            {
+                _speedBadgeTimer = new System.Threading.Timer(_ => PostToUi(UpdateSpeedBadgeUi), null, 1000, 1000);
+            }
+        }
+        else
+        {
+            _speedBadgeTimer?.Dispose();
+            _speedBadgeTimer = null;
+            _speedBadge?.Hide();
+        }
+    }
+
+    private void UpdateSpeedBadgeUi()
+    {
+        var bps = _receiver?.CurrentBytesPerSecond ?? 0.0;
+        _speedBadge?.Update(TransferSpeedMeter.FormatSpeed(bps), bps > 0);
+    }
+
+    private string GetFormattedSpeed()
+    {
+        var bps = _receiver?.CurrentBytesPerSecond ?? 0.0;
+        return TransferSpeedMeter.FormatSpeed(bps);
     }
 
     private void ShowOsdTransient(string? overrideStatus = null, TimeSpan? previewPosition = null)
@@ -401,6 +689,9 @@ internal sealed class Program : NUIApplication
     protected override void OnTerminate()
     {
         HideOsd();
+        StopLoadingTimers();
+        _speedBadgeTimer?.Dispose();
+        _speedBadgeTimer = null;
         _seekDebounceTimer?.Dispose();
 
         try

@@ -25,7 +25,9 @@ public sealed class ZencastReceiver : IDisposable
     public string LogsUrl => $"{BaseUrl}/logs";
     public string CastPageUrl => $"{BaseUrl}/cast";
     public bool SsdpActive => _ssdpServer?.IsBound ?? false;
+    public double CurrentBytesPerSecond => _proxy.CurrentBytesPerSecond;
     public event Action<string>? FriendlyNameChanged;
+    public event Action<CastOptions>? SettingsChanged;
 
     public ZencastReceiver(CastOptions options, IMediaPlayerBackend player, CastLogStore? logs = null)
     {
@@ -33,7 +35,33 @@ public sealed class ZencastReceiver : IDisposable
         Logs = logs ?? new CastLogStore();
         ResolvedIp = options.ResolveAdvertiseIp();
         _proxy = new MediaProxyHandler(Logs);
-        _httpServer = new DlnaHttpServer(options, ResolvedIp, player, _proxy, Logs, UpdateFriendlyNameAsync);
+        _httpServer = new DlnaHttpServer(
+            options,
+            ResolvedIp,
+            player,
+            _proxy,
+            Logs,
+            UpdateFriendlyNameAsync,
+            UpdateDisplaySettingsAsync);
+    }
+
+    public Task UpdateDisplaySettingsAsync(bool? showNetworkSpeed, bool? humorousBuffering, CancellationToken ct = default)
+    {
+        if (showNetworkSpeed.HasValue)
+        {
+            _options.ShowNetworkSpeed = showNetworkSpeed.Value;
+        }
+
+        if (humorousBuffering.HasValue)
+        {
+            _options.HumorousBuffering = humorousBuffering.Value;
+        }
+
+        Logs.Info(
+            "Settings",
+            $"Display settings -> ShowNetworkSpeed={_options.ShowNetworkSpeed}, HumorousBuffering={_options.HumorousBuffering}");
+        SettingsChanged?.Invoke(_options);
+        return Task.CompletedTask;
     }
 
     public async Task UpdateFriendlyNameAsync(string newName, CancellationToken ct = default)

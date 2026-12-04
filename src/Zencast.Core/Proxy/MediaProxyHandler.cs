@@ -16,6 +16,9 @@ public sealed class MediaProxyHandler : IDisposable
 
     private readonly HttpClient _httpClient;
     private readonly CastLogStore _logs;
+    private readonly TransferSpeedMeter _speedMeter = new();
+
+    public double CurrentBytesPerSecond => _speedMeter.GetBytesPerSecond();
 
     public MediaProxyHandler(CastLogStore logs, HttpMessageHandler? customHandler = null)
     {
@@ -139,6 +142,7 @@ public sealed class MediaProxyHandler : IDisposable
                     var m3u8HeaderBytes = Encoding.ASCII.GetBytes(m3u8Headers);
                     await clientStream.WriteAsync(m3u8HeaderBytes, 0, m3u8HeaderBytes.Length, ct);
                     await clientStream.WriteAsync(bodyBytes, 0, bodyBytes.Length, ct);
+                    _speedMeter.RecordBytes(bodyBytes.Length);
                     await clientStream.FlushAsync(ct);
                     return;
                 }
@@ -186,7 +190,18 @@ public sealed class MediaProxyHandler : IDisposable
 #else
                     using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync();
 #endif
-                    await bodyStream.CopyToAsync(clientStream, 64 * 1024, ct);
+                    var buffer = new byte[64 * 1024];
+                    while (true)
+                    {
+                        var read = await bodyStream.ReadAsync(buffer, 0, buffer.Length, ct);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+
+                        _speedMeter.RecordBytes(read);
+                        await clientStream.WriteAsync(buffer, 0, read, ct);
+                    }
                 }
 
                 await clientStream.FlushAsync(ct);

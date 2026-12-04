@@ -513,6 +513,113 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         Assert.Contains("http-get:*:*:*", xml);
     }
 
+    [Fact]
+    public void TransferSpeedMeter_RecordsAndFormatsSpeed()
+    {
+        Assert.Equal("0 KB/s", TransferSpeedMeter.FormatSpeed(0));
+        Assert.Equal("512 B/s", TransferSpeedMeter.FormatSpeed(512));
+        Assert.Equal("500 KB/s", TransferSpeedMeter.FormatSpeed(500 * 1024));
+        Assert.Equal("2.5 MB/s", TransferSpeedMeter.FormatSpeed(2.5 * 1024 * 1024));
+
+        long nowMs = 1000;
+        var meter = new TransferSpeedMeter(() => nowMs);
+        meter.RecordBytes(512 * 1024);
+        nowMs = 2000; // 1.0s span inside 2s window
+        meter.RecordBytes(512 * 1024);
+
+        var bps = meter.GetBytesPerSecond();
+        Assert.Equal(1024 * 1024, bps, precision: 1);
+
+        nowMs = 5000; // past 2000ms window -> pruned to 0
+        Assert.Equal(0.0, meter.GetBytesPerSecond());
+    }
+
+    [Fact]
+    public void PlaybackCopy_ReturnsLivingRoomCopyAndFriendlyErrors()
+    {
+        Assert.Equal("B 站", PlaybackCopy.IdentifySourcePlatform("https://upos-sz-mirrorcos.bilivideo.com/a.mp4"));
+        Assert.Equal("咪咕视频", PlaybackCopy.IdentifySourcePlatform("http://mgsp-hs.vod.miguvideo.com:8088/a.m3u8"));
+        Assert.Equal("优酷", PlaybackCopy.IdentifySourcePlatform("https://vali-g1.cp31.ott.cibntv.net/a.mp4"));
+        Assert.Null(PlaybackCopy.IdentifySourcePlatform("https://example.com/video.mp4"));
+
+        var earlyLine = PlaybackCopy.GetInitialLoadingLine("流浪地球2", 1, 0, humorous: true);
+        Assert.Contains("流浪地球2", earlyLine);
+        Assert.Contains("搬上大屏", earlyLine);
+
+        var midLine = PlaybackCopy.GetInitialLoadingLine("流浪地球2", 5, 1, humorous: true);
+        Assert.Contains("贴片广告", midLine);
+
+        var slowLine = PlaybackCopy.GetInitialLoadingLine("流浪地球2", 12, 0, humorous: true);
+        Assert.Contains("12 秒", slowLine);
+
+        var plainLine = PlaybackCopy.GetInitialLoadingLine("流浪地球2", 5, 1, humorous: false);
+        Assert.Equal("正在加载影片，请稍候…", plainLine);
+
+        var rebufLine = PlaybackCopy.GetRebufferingLine(68, 2, 0, humorous: true);
+        Assert.Contains("68%", rebufLine);
+        var rebufSlow = PlaybackCopy.GetRebufferingLine(42, 10, 0, humorous: true);
+        Assert.Contains("回退 10 秒", rebufSlow);
+
+        var (netErr, netCode) = PlaybackCopy.FormatFriendlyError("HttpConnectionTimeout");
+        Assert.Contains("没连上视频源", netErr);
+        Assert.Equal("HttpConnectionTimeout", netCode);
+
+        var (codecErr, _) = PlaybackCopy.FormatFriendlyError("UnsupportedDecoderCodec");
+        Assert.Contains("啃不动", codecErr);
+    }
+
+    [Fact]
+    public async Task HttpServer_SettingsApi_TogglesNetworkSpeedAndHumor_AndExposesInHealth()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var receiver = new ZencastReceiver(options, backend, logs);
+        await receiver.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(receiver.BaseUrl) };
+        var res = await http.PostAsync(
+            "/api/settings",
+            new StringContent("{\"showNetworkSpeed\":false,\"humorousBuffering\":false}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var respBody = await res.Content.ReadAsStringAsync();
+        Assert.Contains("\"showNetworkSpeed\":false", respBody);
+        Assert.Contains("\"humorousBuffering\":false", respBody);
+        Assert.False(options.ShowNetworkSpeed);
+        Assert.False(options.HumorousBuffering);
+
+        var health = await http.GetStringAsync("/health");
+        Assert.Contains("\"speedText\":\"0 KB/s\"", health);
+        Assert.Contains("\"showNetworkSpeed\":false", health);
+        Assert.Contains("\"humorousBuffering\":false", health);
+    }
+
+    [Fact]
+    public async Task MediaProxy_TracksDownloadSpeedWhileStreaming()
+    {
+        var payload = new byte[256 * 1024];
+        Array.Fill(payload, (byte)'Z');
+
+        var stub = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(payload)
+        });
+
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs, stub);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+        var downloaded = await http.GetByteArrayAsync(MediaProxyHandler.BuildProxyPath("https://example.com/movie.mp4"));
+
+        Assert.Equal(payload.Length, downloaded.Length);
+        Assert.True(proxy.CurrentBytesPerSecond > 0);
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;

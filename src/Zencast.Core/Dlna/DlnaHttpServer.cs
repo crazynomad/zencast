@@ -24,6 +24,7 @@ public sealed class DlnaHttpServer : IDisposable
     private readonly MediaProxyHandler _proxy;
     private readonly CastLogStore _logs;
     private readonly Func<string, CancellationToken, Task>? _onRenameAsync;
+    private readonly Func<bool?, bool?, CancellationToken, Task>? _onDisplaySettingsChangedAsync;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _nextLock = new();
 
@@ -42,7 +43,8 @@ public sealed class DlnaHttpServer : IDisposable
         IMediaPlayerBackend player,
         MediaProxyHandler proxy,
         CastLogStore logs,
-        Func<string, CancellationToken, Task>? onRenameAsync = null)
+        Func<string, CancellationToken, Task>? onRenameAsync = null,
+        Func<bool?, bool?, CancellationToken, Task>? onDisplaySettingsChangedAsync = null)
     {
         _options = options;
         _advertiseIp = advertiseIp;
@@ -50,6 +52,7 @@ public sealed class DlnaHttpServer : IDisposable
         _proxy = proxy;
         _logs = logs;
         _onRenameAsync = onRenameAsync;
+        _onDisplaySettingsChangedAsync = onDisplaySettingsChangedAsync;
         _player.PlaybackCompleted += OnPlayerPlaybackCompleted;
     }
 
@@ -130,7 +133,13 @@ public sealed class DlnaHttpServer : IDisposable
 
                 if (request.Method == "GET" && string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase))
                 {
-                    var health = SimpleJson.SerializeHealthPayload(_options.FriendlyName, BaseUrl, _player.GetPlaybackInfo());
+                    var health = SimpleJson.SerializeHealthPayload(
+                        _options.FriendlyName,
+                        BaseUrl,
+                        _player.GetPlaybackInfo(),
+                        _proxy.CurrentBytesPerSecond,
+                        _options.ShowNetworkSpeed,
+                        _options.HumorousBuffering);
                     await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", health, ct);
                     return;
                 }
@@ -502,31 +511,66 @@ public sealed class DlnaHttpServer : IDisposable
 
     private async Task HandleSettingsPostAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
     {
-        if (!SimpleJson.TryExtractStringProperty(request.Body, "friendlyName", out var rawName) ||
-            string.IsNullOrWhiteSpace(rawName))
+        var hasName = SimpleJson.TryExtractStringProperty(request.Body, "friendlyName", out var rawName);
+        var hasShowSpeed = SimpleJson.TryExtractBoolProperty(request.Body, "showNetworkSpeed", out var showSpeed);
+        var hasHumor = SimpleJson.TryExtractBoolProperty(request.Body, "humorousBuffering", out var humorous);
+
+        if (!hasName && !hasShowSpeed && !hasHumor)
         {
             await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
-                "{\"ok\":false,\"error\":\"设备名称不能为空\"}", ct);
+                "{\"ok\":false,\"error\":\"缺少有效的设置字段\"}", ct);
             return;
         }
 
-        var trimmed = rawName.Trim();
-        if (trimmed.Length > 48)
+        if (hasName)
         {
-            trimmed = trimmed.Substring(0, 48);
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"设备名称不能为空\"}", ct);
+                return;
+            }
+
+            var trimmed = rawName.Trim();
+            if (trimmed.Length > 48)
+            {
+                trimmed = trimmed.Substring(0, 48);
+            }
+
+            if (_onRenameAsync is not null)
+            {
+                await _onRenameAsync(trimmed, ct);
+            }
+            else
+            {
+                _options.FriendlyName = trimmed;
+                _logs.Info("Settings", $"FriendlyName -> {trimmed}");
+            }
         }
 
-        if (_onRenameAsync is not null)
+        if (hasShowSpeed || hasHumor)
         {
-            await _onRenameAsync(trimmed, ct);
-        }
-        else
-        {
-            _options.FriendlyName = trimmed;
-            _logs.Info("Settings", $"FriendlyName -> {trimmed}");
+            bool? speedOpt = hasShowSpeed ? showSpeed : null;
+            bool? humorOpt = hasHumor ? humorous : null;
+
+            if (_onDisplaySettingsChangedAsync is not null)
+            {
+                await _onDisplaySettingsChangedAsync(speedOpt, humorOpt, ct);
+            }
+            else
+            {
+                if (speedOpt.HasValue) _options.ShowNetworkSpeed = speedOpt.Value;
+                if (humorOpt.HasValue) _options.HumorousBuffering = humorOpt.Value;
+                _logs.Info(
+                    "Settings",
+                    $"Display settings -> ShowNetworkSpeed={_options.ShowNetworkSpeed}, HumorousBuffering={_options.HumorousBuffering}");
+            }
         }
 
-        var resp = "{\"ok\":true,\"friendlyName\":" + SimpleJson.Escape(_options.FriendlyName) + "}";
+        var resp =
+            "{\"ok\":true,\"friendlyName\":" + SimpleJson.Escape(_options.FriendlyName) +
+            ",\"showNetworkSpeed\":" + (_options.ShowNetworkSpeed ? "true" : "false") +
+            ",\"humorousBuffering\":" + (_options.HumorousBuffering ? "true" : "false") + "}";
         await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", resp, ct);
     }
 
@@ -598,6 +642,8 @@ public sealed class DlnaHttpServer : IDisposable
         }
 
         var safeName = WebUtility.HtmlEncode(_options.FriendlyName);
+        var showSpeedChecked = _options.ShowNetworkSpeed ? "checked" : "";
+        var humorousChecked = _options.HumorousBuffering ? "checked" : "";
         var html = $$"""
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -616,14 +662,25 @@ public sealed class DlnaHttpServer : IDisposable
     .card { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
     .card h2 { font-size: 15px; margin: 0 0 10px; color: #93c5fd; font-weight: 600; }
     .sub { color: #8b949e; font-size: 13px; margin: 0 0 10px; }
-    input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30363d; background: #0d1117; color: #fff; font-size: 14px; margin-bottom: 10px; }
+    input[type="text"], input[type="url"] { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30363d; background: #0d1117; color: #fff; font-size: 14px; margin-bottom: 10px; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; }
     button { background: #0284c7; color: #fff; border: none; border-radius: 10px; padding: 10px 15px; font-size: 14px; cursor: pointer; font-weight: 500; }
     button.sec { background: #1e293b; border: 1px solid #334155; }
     button.danger { background: #991b1b; }
     button.green { background: #15803d; }
-    .status-line { font-size: 14px; color: #cbd5e1; margin-bottom: 12px; word-break: break-all; }
+    .status-line { font-size: 14px; color: #cbd5e1; margin-bottom: 6px; word-break: break-all; }
+    .speed-line { font-size: 13px; color: #38bdf8; margin-bottom: 12px; }
     .msg { margin-top: 8px; font-size: 13px; color: #34d399; min-height: 18px; }
+    .toggle-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #1f2937; }
+    .toggle-row:last-of-type { border-bottom: none; }
+    .toggle-title { font-size: 14px; color: #e2e8f0; font-weight: 500; }
+    .toggle-desc { font-size: 12px; color: #8b949e; margin-top: 2px; }
+    .switch { position: relative; display: inline-block; width: 46px; height: 26px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; cursor: pointer; inset: 0; background: #334155; transition: .2s; border-radius: 999px; }
+    .slider:before { position: absolute; content: ""; height: 20px; width: 20px; left: 3px; bottom: 3px; background: #fff; transition: .2s; border-radius: 50%; }
+    .switch input:checked + .slider { background: #0284c7; }
+    .switch input:checked + .slider:before { transform: translateX(20px); }
   </style>
 </head>
 <body>
@@ -638,6 +695,7 @@ public sealed class DlnaHttpServer : IDisposable
   <div class="card">
     <h2>当前播放与远程播控</h2>
     <div class="status-line" id="nowPlaying">正在获取电视播放状态...</div>
+    <div class="speed-line" id="speedLine">当前代理网速：--</div>
     <div class="row">
       <button class="sec" onclick="ctrl('seek_rel', -10)">⏪ -10s</button>
       <button onclick="ctrl('play')">▶ 播放</button>
@@ -646,6 +704,31 @@ public sealed class DlnaHttpServer : IDisposable
       <button class="sec" onclick="ctrl('seek_rel', 10)">+10s ⏩</button>
     </div>
     <div class="msg" id="ctrlMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>电视显示设置</h2>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-title">播放与缓冲时显示实时网速</div>
+        <div class="toggle-desc">在电视右上角和缓冲提示中显示当前实时下载速度</div>
+      </div>
+      <label class="switch">
+        <input id="toggleSpeed" type="checkbox" {{showSpeedChecked}} onchange="saveDisplaySettings()" />
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-title">缓冲时显示客厅轻幽默文案</div>
+        <div class="toggle-desc">关闭后切换为极简加载提示，适合严肃或办公场合</div>
+      </div>
+      <label class="switch">
+        <input id="toggleHumor" type="checkbox" {{humorousChecked}} onchange="saveDisplaySettings()" />
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="msg" id="displayMsg"></div>
   </div>
 
   <div class="card">
@@ -665,6 +748,7 @@ public sealed class DlnaHttpServer : IDisposable
   </div>
 
   <script>
+    let savingDisplay = false;
     async function refreshStatus() {
       try {
         const res = await fetch('/health', { cache: 'no-store' });
@@ -672,7 +756,36 @@ public sealed class DlnaHttpServer : IDisposable
         const pb = d.playback || {};
         document.getElementById('nowPlaying').textContent =
           `[${pb.state || 'Idle'}] ${pb.title || '待机中'} (${(pb.position || '').slice(0,8)} / ${(pb.duration || '').slice(0,8)})`;
+        const spd = d.speedText || '0 KB/s';
+        const showOnTv = d.settings && d.settings.showNetworkSpeed;
+        document.getElementById('speedLine').textContent =
+          `当前代理网速：${spd}（电视浮窗：${showOnTv ? '已开启' : '已关闭'}）`;
+        if (!savingDisplay && d.settings) {
+          document.getElementById('toggleSpeed').checked = !!d.settings.showNetworkSpeed;
+          document.getElementById('toggleHumor').checked = !!d.settings.humorousBuffering;
+        }
       } catch {}
+    }
+    async function saveDisplaySettings() {
+      const msg = document.getElementById('displayMsg');
+      const showNetworkSpeed = document.getElementById('toggleSpeed').checked;
+      const humorousBuffering = document.getElementById('toggleHumor').checked;
+      savingDisplay = true;
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ showNetworkSpeed, humorousBuffering })
+        });
+        const d = await res.json();
+        msg.textContent = d.ok
+          ? `已保存：实时网速${d.showNetworkSpeed ? '开启' : '关闭'}，轻幽默文案${d.humorousBuffering ? '开启' : '关闭'}`
+          : ('保存失败: ' + d.error);
+      } catch (e) {
+        msg.textContent = '保存失败，请检查网络';
+      } finally {
+        savingDisplay = false;
+      }
     }
     async function ctrl(action, deltaSeconds) {
       const msg = document.getElementById('ctrlMsg');
