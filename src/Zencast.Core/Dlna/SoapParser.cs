@@ -13,6 +13,9 @@ namespace Zencast.Core.Dlna;
 public static class SoapParser
 {
     private const string SoapEnvNs = "http://schemas.xmlsoap.org/soap/envelope/";
+    private static readonly Regex BareAmpersandRegex = new(
+        "&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)",
+        RegexOptions.Compiled);
     private static readonly Regex TitleTagRegex = new(
         "<(?:[a-zA-Z0-9_-]+:)?title[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?title>",
         RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
@@ -85,35 +88,56 @@ public static class SoapParser
             return null;
         }
 
-        try
-        {
-            var doc = XDocument.Parse(xmlBody);
-            var body = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "Body");
-            return body?.Elements().FirstOrDefault()?.Name.LocalName;
-        }
-        catch
-        {
-            return null;
-        }
+        var doc = TryParseXmlLenient(xmlBody);
+        var body = doc?.Descendants().FirstOrDefault(e => e.Name.LocalName == "Body");
+        return body?.Elements().FirstOrDefault()?.Name.LocalName;
     }
 
     public static string? ExtractArgument(string xmlBody, string argumentName)
     {
-        if (string.IsNullOrWhiteSpace(xmlBody))
+        if (string.IsNullOrWhiteSpace(xmlBody) || string.IsNullOrWhiteSpace(argumentName))
         {
             return null;
         }
 
-        try
+        var doc = TryParseXmlLenient(xmlBody);
+        if (doc is not null)
         {
-            var doc = XDocument.Parse(xmlBody);
             var element = doc.Descendants()
                 .FirstOrDefault(e => string.Equals(e.Name.LocalName, argumentName, StringComparison.OrdinalIgnoreCase));
-            return element?.Value;
+            if (element is not null)
+            {
+                return element.Value;
+            }
+        }
+
+        var escapedArg = Regex.Escape(argumentName);
+        var fallbackMatch = Regex.Match(
+            xmlBody,
+            $"<(?:[a-zA-Z0-9_-]+:)?{escapedArg}(?:\\s[^>]*)?>(.*?)</(?:[a-zA-Z0-9_-]+:)?{escapedArg}>",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        return fallbackMatch.Success
+            ? WebUtility.HtmlDecode(fallbackMatch.Groups[1].Value)
+            : null;
+    }
+
+    private static XDocument? TryParseXmlLenient(string xmlBody)
+    {
+        try
+        {
+            return XDocument.Parse(xmlBody);
         }
         catch
         {
-            return null;
+            try
+            {
+                var sanitized = BareAmpersandRegex.Replace(xmlBody, "&amp;");
+                return XDocument.Parse(sanitized);
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 

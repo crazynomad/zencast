@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Xml.Linq;
 using Xunit;
@@ -295,8 +296,239 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         Assert.Equal(TimeSpan.FromSeconds(15), backend.LastSeekPosition);
     }
 
+    [Fact]
+    public async Task MediaProxyHandler_FollowsCrossHostRedirectPreservingHeadersAndRewritingM3u8()
+    {
+        var capturedHeaders = new List<(Uri Uri, string? Referer, string? UserAgent)>();
+        var stubHandler = new StubHttpMessageHandler(req =>
+        {
+            var referer = req.Headers.Referrer?.ToString()
+                          ?? (req.Headers.TryGetValues("Referer", out var r) ? string.Join(", ", r) : null);
+            var ua = req.Headers.UserAgent.ToString();
+            capturedHeaders.Add((req.RequestUri!, referer, ua));
+
+            if (req.RequestUri!.Host == "valipl.cp31.ott.cibntv.net")
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://edge-node.example-cdn.net/hls/stream.m3u8?auth=ok");
+                return redirect;
+            }
+
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("#EXTM3U\n#EXTINF:5.0,\nseg0.ts?k=1\n", Encoding.UTF8, "application/vnd.apple.mpegurl")
+            };
+            return ok;
+        });
+
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs, stubHandler);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+        var target = "https://valipl.cp31.ott.cibntv.net/play/entry?id=1";
+        var respText = await http.GetStringAsync(MediaProxyHandler.BuildProxyPath(target));
+
+        Assert.Equal(2, capturedHeaders.Count);
+        Assert.Equal("https://www.youku.com/", capturedHeaders[0].Referer);
+        Assert.Equal(CdnHeaderRules.DefaultMobileUserAgent, capturedHeaders[0].UserAgent);
+        // Second hop to unrelated edge host must preserve Referer and Mobile UA
+        Assert.Equal("edge-node.example-cdn.net", capturedHeaders[1].Uri.Host);
+        Assert.Equal("https://www.youku.com/", capturedHeaders[1].Referer);
+        Assert.Equal(CdnHeaderRules.DefaultMobileUserAgent, capturedHeaders[1].UserAgent);
+
+        // M3U8 segments must resolve against the final redirected baseUri
+        Assert.Contains(Uri.EscapeDataString("https://edge-node.example-cdn.net/hls/seg0.ts?k=1"), respText);
+    }
+
+    [Fact]
+    public void SoapParser_HandlesUnescapedAmpersandsInCurrentUriAndMetadata()
+    {
+        const string malformedSoap = """
+<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <InstanceID>0</InstanceID>
+      <CurrentURI>https://cdn.example.com/video.mp4?a=1&b=2&token=xyz</CurrentURI>
+      <CurrentURIMetaData>&lt;DIDL-Lite&gt;&lt;item&gt;&lt;dc:title&gt;未转义测试&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</CurrentURIMetaData>
+    </u:SetAVTransportURI>
+  </s:Body>
+</s:Envelope>
+""";
+        var action = SoapParser.ExtractActionName(null, malformedSoap);
+        var uri = SoapParser.ExtractArgument(malformedSoap, "CurrentURI");
+        var meta = SoapParser.ExtractArgument(malformedSoap, "CurrentURIMetaData");
+
+        Assert.Equal("SetAVTransportURI", action);
+        Assert.Equal("https://cdn.example.com/video.mp4?a=1&b=2&token=xyz", uri);
+        Assert.Equal("未转义测试", SoapParser.ExtractMediaTitle(meta, uri));
+    }
+
+    [Fact]
+    public async Task DlnaHttpServer_SupportsChunkedSoapAndExpect100Continue()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        const string soapBody = """
+<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <InstanceID>0</InstanceID>
+      <CurrentURI>https://example.com/chunked.mp4?a=1&amp;b=2</CurrentURI>
+      <CurrentURIMetaData>分块传输测试</CurrentURIMetaData>
+    </u:SetAVTransportURI>
+  </s:Body>
+</s:Envelope>
+""";
+        var bodyBytes = Encoding.UTF8.GetBytes(soapBody);
+        var split = bodyBytes.Length / 2;
+        var part1 = bodyBytes.AsSpan(0, split).ToArray();
+        var part2 = bodyBytes.AsSpan(split).ToArray();
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", server.BoundPort);
+        await using var netStream = tcp.GetStream();
+
+        var headers = Encoding.ASCII.GetBytes(
+            "POST /upnp/control/AVTransport HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{server.BoundPort}\r\n" +
+            "Content-Type: text/xml; charset=\"utf-8\"\r\n" +
+            "SOAPACTION: \"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"\r\n" +
+            "Expect: 100-continue\r\n" +
+            "Transfer-Encoding: chunked\r\n\r\n");
+        await netStream.WriteAsync(headers);
+        await netStream.FlushAsync();
+
+        // Server must respond with 100 Continue before body arrives
+        var buf = new byte[1024];
+        var read100 = await netStream.ReadAsync(buf);
+        var ack = Encoding.ASCII.GetString(buf, 0, read100);
+        Assert.Contains("100 Continue", ack);
+
+        // Send chunked body in two chunks
+        var chunk1Hdr = Encoding.ASCII.GetBytes($"{part1.Length:x};ext=1\r\n");
+        var chunk2Hdr = Encoding.ASCII.GetBytes($"{part2.Length:x}\r\n");
+        var crlf = Encoding.ASCII.GetBytes("\r\n");
+        var endChunk = Encoding.ASCII.GetBytes("0\r\n\r\n");
+
+        await netStream.WriteAsync(chunk1Hdr);
+        await netStream.WriteAsync(part1);
+        await netStream.WriteAsync(crlf);
+        await netStream.WriteAsync(chunk2Hdr);
+        await netStream.WriteAsync(part2);
+        await netStream.WriteAsync(crlf);
+        await netStream.WriteAsync(endChunk);
+        await netStream.FlushAsync();
+
+        var respSb = new StringBuilder();
+        int read;
+        while ((read = await netStream.ReadAsync(buf)) > 0)
+        {
+            respSb.Append(Encoding.UTF8.GetString(buf, 0, read));
+        }
+
+        Assert.Contains("200 OK", respSb.ToString());
+        Assert.Equal("https://example.com/chunked.mp4?a=1&b=2", backend.LastOriginalUrl);
+    }
+
+    [Fact]
+    public async Task DlnaHttpServer_AutoAdvancesOnSetNextAvTransportUri()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+        const string setNextSoap = """
+<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:SetNextAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <InstanceID>0</InstanceID>
+      <NextURI>https://example.com/episode-02.mp4</NextURI>
+      <NextURIMetaData>第二集</NextURIMetaData>
+    </u:SetNextAVTransportURI>
+  </s:Body>
+</s:Envelope>
+""";
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/upnp/control/AVTransport")
+        {
+            Content = new StringContent(setNextSoap, Encoding.UTF8, "text/xml")
+        };
+        req.Headers.Add("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#SetNextAVTransportURI\"");
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(req)).StatusCode);
+
+        backend.SimulatePlaybackCompleted();
+
+        for (var i = 0; i < 40 && backend.LastOriginalUrl != "https://example.com/episode-02.mp4"; i++)
+        {
+            await Task.Delay(25);
+        }
+
+        Assert.Equal("https://example.com/episode-02.mp4", backend.LastOriginalUrl);
+        Assert.Equal(PlaybackTransportState.Playing, backend.GetPlaybackInfo().State);
+    }
+
+    [Fact]
+    public async Task DlnaHttpServer_ConnectionManagerReturnsExplicitVideoAndHlsProtocols()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+        const string soap = """
+<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:GetProtocolInfo xmlns:u="urn:schemas-upnp-org:service:ConnectionManager:1" />
+  </s:Body>
+</s:Envelope>
+""";
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/upnp/control/ConnectionManager")
+        {
+            Content = new StringContent(soap, Encoding.UTF8, "text/xml")
+        };
+        req.Headers.Add("SOAPACTION", "\"urn:schemas-upnp-org:service:ConnectionManager:1#GetProtocolInfo\"");
+        var xml = await (await http.SendAsync(req)).Content.ReadAsStringAsync();
+
+        Assert.Contains("video/mp4", xml);
+        Assert.Contains("application/vnd.apple.mpegurl", xml);
+        Assert.Contains("http-get:*:*:*", xml);
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
+        {
+            _responder = responder;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(_responder(request));
+    }
+
     private sealed class FakePlayerBackend : IMediaPlayerBackend
     {
+        public event EventHandler? PlaybackCompleted;
         public string? LastPlaybackUrl { get; private set; }
         public string? LastOriginalUrl { get; private set; }
         public TimeSpan? LastSeekPosition { get; private set; }
@@ -318,6 +550,11 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         public Task SeekAsync(TimeSpan position, CancellationToken ct) { LastSeekPosition = position; return Task.CompletedTask; }
         public Task SetVolumeAsync(int volume, CancellationToken ct) { _volume = volume; return Task.CompletedTask; }
         public Task SetMuteAsync(bool muted, CancellationToken ct) { _muted = muted; return Task.CompletedTask; }
+        public void SimulatePlaybackCompleted()
+        {
+            _state = PlaybackTransportState.Stopped;
+            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
+        }
 
         public PlaybackInfo GetPlaybackInfo() =>
             new(_state, LastOriginalUrl, null, TimeSpan.FromMinutes(10), TimeSpan.Zero, _volume, _muted);

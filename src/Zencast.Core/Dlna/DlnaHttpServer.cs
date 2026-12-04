@@ -25,6 +25,7 @@ public sealed class DlnaHttpServer : IDisposable
     private readonly CastLogStore _logs;
     private readonly Func<string, CancellationToken, Task>? _onRenameAsync;
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _nextLock = new();
 
     private TcpListener? _listener;
     private Task? _acceptLoop;
@@ -49,6 +50,7 @@ public sealed class DlnaHttpServer : IDisposable
         _proxy = proxy;
         _logs = logs;
         _onRenameAsync = onRenameAsync;
+        _player.PlaybackCompleted += OnPlayerPlaybackCompleted;
     }
 
     public Task StartAsync(CancellationToken ct = default)
@@ -230,7 +232,7 @@ public sealed class DlnaHttpServer : IDisposable
                         new Dictionary<string, string>
                         {
                             ["Source"] = "",
-                            ["Sink"] = "http-get:*:*:*"
+                            ["Sink"] = UpnpDescriptions.SupportedSinkProtocolInfo
                         });
                     await WriteResponseAsync(stream, 200, "OK", "text/xml; charset=\"utf-8\"", resp, ct);
                     return;
@@ -270,6 +272,12 @@ public sealed class DlnaHttpServer : IDisposable
                 var rawUri = SoapParser.ExtractArgument(request.Body, "CurrentURI")?.Trim() ?? string.Empty;
                 var metadata = SoapParser.ExtractArgument(request.Body, "CurrentURIMetaData");
 
+                lock (_nextLock)
+                {
+                    _nextUri = string.Empty;
+                    _nextMetadata = string.Empty;
+                }
+
                 if (string.IsNullOrWhiteSpace(rawUri))
                 {
                     await _player.StopAsync(ct);
@@ -292,9 +300,14 @@ public sealed class DlnaHttpServer : IDisposable
 
             case "SetNextAVTransportURI":
             {
-                _nextUri = SoapParser.ExtractArgument(request.Body, "NextURI")?.Trim() ?? string.Empty;
-                _nextMetadata = SoapParser.ExtractArgument(request.Body, "NextURIMetaData") ?? string.Empty;
-                _logs.Info("AVTransport", $"SetNextAVTransportURI -> {_nextUri}");
+                var nextUri = SoapParser.ExtractArgument(request.Body, "NextURI")?.Trim() ?? string.Empty;
+                var nextMetadata = SoapParser.ExtractArgument(request.Body, "NextURIMetaData") ?? string.Empty;
+                lock (_nextLock)
+                {
+                    _nextUri = nextUri;
+                    _nextMetadata = nextMetadata;
+                }
+                _logs.Info("AVTransport", $"SetNextAVTransportURI -> {nextUri}");
                 await WriteSoapOkAsync(stream, UpnpDescriptions.AvTransportServiceType, action, null, ct);
                 return;
             }
@@ -310,6 +323,11 @@ public sealed class DlnaHttpServer : IDisposable
                 return;
 
             case "Stop":
+                lock (_nextLock)
+                {
+                    _nextUri = string.Empty;
+                    _nextMetadata = string.Empty;
+                }
                 await _player.StopAsync(ct);
                 await WriteSoapOkAsync(stream, UpnpDescriptions.AvTransportServiceType, action, null, ct);
                 return;
@@ -360,6 +378,13 @@ public sealed class DlnaHttpServer : IDisposable
             case "GetMediaInfo":
             {
                 var info = _player.GetPlaybackInfo();
+                string nextUriCopy;
+                string nextMetaCopy;
+                lock (_nextLock)
+                {
+                    nextUriCopy = _nextUri;
+                    nextMetaCopy = _nextMetadata;
+                }
                 await WriteSoapOkAsync(stream, UpnpDescriptions.AvTransportServiceType, action,
                     new Dictionary<string, string>
                     {
@@ -367,8 +392,8 @@ public sealed class DlnaHttpServer : IDisposable
                         ["MediaDuration"] = SoapParser.FormatUpnpTimeSpan(info.Duration),
                         ["CurrentURI"] = info.CurrentUri ?? string.Empty,
                         ["CurrentURIMetaData"] = info.CurrentMetadata ?? string.Empty,
-                        ["NextURI"] = _nextUri,
-                        ["NextURIMetaData"] = _nextMetadata,
+                        ["NextURI"] = nextUriCopy,
+                        ["NextURIMetaData"] = nextMetaCopy,
                         ["PlayMedium"] = "NETWORK",
                         ["RecordMedium"] = "NOT_IMPLEMENTED",
                         ["WriteStatus"] = "NOT_IMPLEMENTED"
@@ -807,8 +832,24 @@ public sealed class DlnaHttpServer : IDisposable
             headers[name] = value;
         }
 
+        if (headers.TryGetValue("Expect", out var expectVal) &&
+            expectVal.IndexOf("100-continue", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            var continueBytes = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
+            await stream.WriteAsync(continueBytes, 0, continueBytes.Length, ct);
+            await stream.FlushAsync(ct);
+        }
+
         var bodyStart = headerEndIndex + 4;
         var alreadyReadBodyCount = buffer.Count - bodyStart;
+
+        if (headers.TryGetValue("Transfer-Encoding", out var teVal) &&
+            teVal.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            var chunkedBody = await ReadChunkedBodyAsync(stream, buffer, bodyStart, ct);
+            return new HttpRequestData(method, target, headers, chunkedBody);
+        }
+
         var contentLength = headers.TryGetValue("Content-Length", out var clStr) &&
                             int.TryParse(clStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cl)
             ? Math.Max(0, cl)
@@ -836,6 +877,184 @@ public sealed class DlnaHttpServer : IDisposable
         return new HttpRequestData(method, target, headers, body);
     }
 
+    private static async Task<string> ReadChunkedBodyAsync(
+        NetworkStream stream,
+        List<byte> initialBuffer,
+        int bodyStart,
+        CancellationToken ct)
+    {
+        const int maxBodyBytes = 2 * 1024 * 1024;
+        var reader = new BufferedStreamReader(stream, initialBuffer, bodyStart);
+        using var output = new MemoryStream();
+
+        while (true)
+        {
+            var sizeLine = await reader.ReadLineAsync(ct);
+            if (sizeLine is null)
+            {
+                break;
+            }
+
+            var semi = sizeLine.IndexOf(';');
+            var hexPart = (semi >= 0 ? sizeLine.Substring(0, semi) : sizeLine).Trim();
+            if (hexPart.Length == 0 ||
+                !int.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkSize) ||
+                chunkSize < 0)
+            {
+                break;
+            }
+
+            if (chunkSize == 0)
+            {
+                // Drain optional trailer headers until empty line
+                while (true)
+                {
+                    var trailer = await reader.ReadLineAsync(ct);
+                    if (string.IsNullOrEmpty(trailer))
+                    {
+                        break;
+                    }
+                }
+                break;
+            }
+
+            if (output.Length + chunkSize > maxBodyBytes)
+            {
+                throw new InvalidDataException("Chunked HTTP body exceeds 2 MB limit.");
+            }
+
+            var chunkBytes = await reader.ReadExactAsync(chunkSize, ct);
+            output.Write(chunkBytes, 0, chunkBytes.Length);
+
+            // Consume trailing CRLF after chunk data
+            await reader.ReadLineAsync(ct);
+        }
+
+        return Encoding.UTF8.GetString(output.ToArray());
+    }
+
+    private sealed class BufferedStreamReader
+    {
+        private readonly NetworkStream _stream;
+        private readonly byte[] _ioBuf = new byte[4096];
+        private readonly List<byte> _pending;
+        private int _pos;
+
+        public BufferedStreamReader(NetworkStream stream, List<byte> initialBuffer, int startOffset)
+        {
+            _stream = stream;
+            var remaining = Math.Max(0, initialBuffer.Count - startOffset);
+            _pending = new List<byte>(remaining + 1024);
+            for (var i = startOffset; i < initialBuffer.Count; i++)
+            {
+                _pending.Add(initialBuffer[i]);
+            }
+        }
+
+        public async Task<string?> ReadLineAsync(CancellationToken ct)
+        {
+            var lineBytes = new List<byte>(64);
+            while (true)
+            {
+                if (!await EnsureAvailableAsync(ct))
+                {
+                    return lineBytes.Count > 0 ? Encoding.ASCII.GetString(lineBytes.ToArray()) : null;
+                }
+
+                var b = _pending[_pos++];
+                if (b == '\n')
+                {
+                    if (lineBytes.Count > 0 && lineBytes[lineBytes.Count - 1] == '\r')
+                    {
+                        lineBytes.RemoveAt(lineBytes.Count - 1);
+                    }
+                    return Encoding.ASCII.GetString(lineBytes.ToArray());
+                }
+
+                lineBytes.Add(b);
+            }
+        }
+
+        public async Task<byte[]> ReadExactAsync(int count, CancellationToken ct)
+        {
+            var result = new byte[count];
+            var written = 0;
+
+            while (written < count)
+            {
+                if (!await EnsureAvailableAsync(ct))
+                {
+                    throw new EndOfStreamException("Unexpected end of chunked stream.");
+                }
+
+                var available = _pending.Count - _pos;
+                var toCopy = Math.Min(available, count - written);
+                _pending.CopyTo(_pos, result, written, toCopy);
+                _pos += toCopy;
+                written += toCopy;
+            }
+
+            return result;
+        }
+
+        private async Task<bool> EnsureAvailableAsync(CancellationToken ct)
+        {
+            if (_pos < _pending.Count)
+            {
+                return true;
+            }
+
+            _pending.Clear();
+            _pos = 0;
+            var read = await _stream.ReadAsync(_ioBuf, 0, _ioBuf.Length, ct);
+            if (read <= 0)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < read; i++)
+            {
+                _pending.Add(_ioBuf[i]);
+            }
+
+            return true;
+        }
+    }
+
+    private void OnPlayerPlaybackCompleted(object? sender, EventArgs e)
+    {
+        string nextUri;
+        string nextMetadata;
+        lock (_nextLock)
+        {
+            nextUri = _nextUri;
+            nextMetadata = _nextMetadata;
+            _nextUri = string.Empty;
+            _nextMetadata = string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(nextUri) || _cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var token = _cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var playbackUrl = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, nextUri);
+                _logs.Info("AVTransport", $"Auto-advancing SetNextAVTransportURI -> {nextUri}");
+                await _player.LoadAsync(playbackUrl, nextUri, string.IsNullOrEmpty(nextMetadata) ? null : nextMetadata, token);
+                await _player.PlayAsync(token);
+            }
+            catch (Exception ex)
+            {
+                _logs.Warn("AVTransport", $"Auto-advance failed: {ex.Message}");
+            }
+        }, token);
+    }
+
     private static int FindHeaderEnd(List<byte> bytes)
     {
         for (var i = 0; i <= bytes.Count - 4; i++)
@@ -856,6 +1075,7 @@ public sealed class DlnaHttpServer : IDisposable
             return;
         }
 
+        _player.PlaybackCompleted -= OnPlayerPlaybackCompleted;
         _cts.Cancel();
         try { _listener?.Stop(); } catch { }
         if (_acceptLoop is not null)

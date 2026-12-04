@@ -29,6 +29,9 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
     private int _volume = 80;
     private bool _muted;
     private string? _lastError;
+    private bool _manualStopping;
+
+    public event EventHandler? PlaybackCompleted;
 
     public DesktopPlayerBackend(DesktopPlayerMode mode, CastLogStore logs)
     {
@@ -167,7 +170,31 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
                 UseShellExecute = false
             };
 
-            _process = Process.Start(psi);
+            var proc = Process.Start(psi);
+            if (proc is not null && (_mode == DesktopPlayerMode.Mpv || _mode == DesktopPlayerMode.Vlc))
+            {
+                _manualStopping = false;
+                proc.EnableRaisingEvents = true;
+                proc.Exited += (_, _) =>
+                {
+                    bool shouldNotify;
+                    lock (_lock)
+                    {
+                        shouldNotify = !_manualStopping && ReferenceEquals(_process, proc);
+                        if (shouldNotify)
+                        {
+                            _state = PlaybackTransportState.Stopped;
+                        }
+                    }
+
+                    if (shouldNotify)
+                    {
+                        _logs.Info("DesktopPlayer", $"{_mode} exited naturally");
+                        PlaybackCompleted?.Invoke(this, EventArgs.Empty);
+                    }
+                };
+            }
+            _process = proc;
         }
         catch (Exception ex)
         {
@@ -179,6 +206,7 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
     private void KillProcessNoLock()
     {
         if (_process is null) return;
+        _manualStopping = true;
         try
         {
             if (!_process.HasExited)

@@ -32,6 +32,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private string? _lastError;
     private bool _displayLocked;
 
+    public event EventHandler? PlaybackCompleted;
+
     public TizenPlayerBackend(
         Window window,
         SynchronizationContext? uiContext,
@@ -332,6 +334,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             NotifyVideoActive(false);
             NotifyStatus("播放完成，待机中");
             NotifyState(PlaybackTransportState.Stopped, "播放完成，待机中");
+            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
         };
 
         player.ErrorOccurred += (_, e) =>

@@ -12,6 +12,20 @@ public static class UpnpDescriptions
     public const string RenderingControlServiceType = "urn:schemas-upnp-org:service:RenderingControl:1";
     public const string ConnectionManagerServiceType = "urn:schemas-upnp-org:service:ConnectionManager:1";
 
+    public const string SupportedSinkProtocolInfo =
+        "http-get:*:video/mp4:*," +
+        "http-get:*:video/x-matroska:*," +
+        "http-get:*:video/x-flv:*," +
+        "http-get:*:video/mp2t:*," +
+        "http-get:*:video/mpeg:*," +
+        "http-get:*:video/webm:*," +
+        "http-get:*:application/vnd.apple.mpegurl:*," +
+        "http-get:*:application/x-mpegurl:*," +
+        "http-get:*:application/dash+xml:*," +
+        "http-get:*:audio/mpeg:*," +
+        "http-get:*:audio/aac:*," +
+        "http-get:*:*:*";
+
     public static string BuildDeviceDescription(CastOptions options, string baseUrl)
     {
         var friendlyName = SecurityElement.Escape(options.FriendlyName);

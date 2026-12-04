@@ -7,10 +7,13 @@ using Zencast.Core.Logging;
 namespace Zencast.Core.Proxy;
 
 /// <summary>
-/// Local streaming HTTP proxy that injects Chinese CDN anti-hotlink headers and forwards Range requests.
+/// Local streaming HTTP proxy that injects Chinese CDN anti-hotlink headers, preserves headers across 302 redirects,
+/// rewrites HLS playlists, and forwards Range requests.
 /// </summary>
 public sealed class MediaProxyHandler : IDisposable
 {
+    private const int MaxRedirects = 10;
+
     private readonly HttpClient _httpClient;
     private readonly CastLogStore _logs;
 
@@ -19,8 +22,7 @@ public sealed class MediaProxyHandler : IDisposable
         _logs = logs;
         var handler = customHandler ?? new HttpClientHandler
         {
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 10,
+            AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None
         };
 
@@ -80,120 +82,115 @@ public sealed class MediaProxyHandler : IDisposable
         }
 
         var isHead = string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase);
-        var likelyM3u8 = M3u8Rewriter.IsM3u8Url(targetUri);
-        using var upstreamReq = new HttpRequestMessage(isHead ? HttpMethod.Head : HttpMethod.Get, targetUri);
-
-        foreach (var kv in CdnHeaderRules.GetHeadersForUrl(targetUri))
-        {
-            upstreamReq.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-        }
-
-        if (!likelyM3u8 && incomingHeaders.TryGetValue("Range", out var rangeValue) && !string.IsNullOrWhiteSpace(rangeValue))
-        {
-            upstreamReq.Headers.TryAddWithoutValidation("Range", rangeValue);
-        }
+        var reqMethod = isHead ? HttpMethod.Head : HttpMethod.Get;
+        incomingHeaders.TryGetValue("Range", out var rangeValue);
 
         try
         {
-            using var upstreamResp = await _httpClient.SendAsync(upstreamReq, HttpCompletionOption.ResponseHeadersRead, ct);
-            var statusCode = (int)upstreamResp.StatusCode;
-            var reason = upstreamResp.ReasonPhrase ?? upstreamResp.StatusCode.ToString();
-
-            var ctHeader = upstreamResp.Content.Headers.ContentType?.ToString() ?? "unknown";
-            var finalUri = upstreamResp.RequestMessage?.RequestUri;
-            var redirectNote = finalUri is not null && !string.Equals(finalUri.Host, targetUri.Host, StringComparison.OrdinalIgnoreCase)
-                ? $", redirected={finalUri.Host}"
-                : string.Empty;
-            _logs.Info("Proxy", $"{method} {targetUri.Host}{targetUri.AbsolutePath} -> {statusCode} (ct={ctHeader}{redirectNote})");
-
-            var isM3u8 = !isHead && upstreamResp.IsSuccessStatusCode && (likelyM3u8 || M3u8Rewriter.IsM3u8ContentType(ctHeader));
-            if (isM3u8)
+            var (upstreamResp, finalUri, redirectCount) = await SendWithRedirectsAsync(reqMethod, targetUri, rangeValue, ct);
+            using (upstreamResp)
             {
-#if NET8_0_OR_GREATER
-                var rawText = await upstreamResp.Content.ReadAsStringAsync(ct);
-#else
-                var rawText = await upstreamResp.Content.ReadAsStringAsync();
-#endif
-                var trimmedStart = rawText.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
-                byte[] bodyBytes;
-                string responseContentType;
+                var statusCode = (int)upstreamResp.StatusCode;
+                var reason = upstreamResp.ReasonPhrase ?? upstreamResp.StatusCode.ToString();
 
-                if (trimmedStart.StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+                var ctHeader = upstreamResp.Content.Headers.ContentType?.ToString() ?? "unknown";
+                var redirectNote = redirectCount > 0 || !string.Equals(finalUri.Host, targetUri.Host, StringComparison.OrdinalIgnoreCase)
+                    ? $", redirected={finalUri.Host} (hops={redirectCount})"
+                    : string.Empty;
+                _logs.Info("Proxy", $"{method} {targetUri.Host}{targetUri.AbsolutePath} -> {statusCode} (ct={ctHeader}{redirectNote})");
+
+                var isM3u8 = !isHead
+                             && upstreamResp.IsSuccessStatusCode
+                             && (M3u8Rewriter.IsM3u8Url(finalUri)
+                                 || M3u8Rewriter.IsM3u8Url(targetUri)
+                                 || M3u8Rewriter.IsM3u8ContentType(ctHeader));
+                if (isM3u8)
                 {
-                    var baseUri = finalUri ?? targetUri;
-                    var proxyPrefix = incomingHeaders.TryGetValue("Host", out var host) && !string.IsNullOrWhiteSpace(host)
-                        ? $"http://{host}/proxy?url="
-                        : "/proxy?url=";
-                    var rewritten = M3u8Rewriter.Rewrite(rawText, baseUri, proxyPrefix);
-                    bodyBytes = Encoding.UTF8.GetBytes(rewritten);
-                    responseContentType = "application/vnd.apple.mpegurl; charset=utf-8";
-                    _logs.Info("Proxy", $"Rewrote M3U8 for {targetUri.Host} ({bodyBytes.Length} bytes)");
+#if NET8_0_OR_GREATER
+                    var rawText = await upstreamResp.Content.ReadAsStringAsync(ct);
+#else
+                    var rawText = await upstreamResp.Content.ReadAsStringAsync();
+#endif
+                    var trimmedStart = rawText.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+                    byte[] bodyBytes;
+                    string responseContentType;
+
+                    if (trimmedStart.StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var proxyPrefix = incomingHeaders.TryGetValue("Host", out var host) && !string.IsNullOrWhiteSpace(host)
+                            ? $"http://{host}/proxy?url="
+                            : "/proxy?url=";
+                        var rewritten = M3u8Rewriter.Rewrite(rawText, finalUri, proxyPrefix);
+                        bodyBytes = Encoding.UTF8.GetBytes(rewritten);
+                        responseContentType = "application/vnd.apple.mpegurl; charset=utf-8";
+                        _logs.Info("Proxy", $"Rewrote M3U8 for {finalUri.Host} ({bodyBytes.Length} bytes)");
+                    }
+                    else
+                    {
+                        bodyBytes = Encoding.UTF8.GetBytes(rawText);
+                        responseContentType = ctHeader == "unknown" ? "application/octet-stream" : ctHeader;
+                    }
+
+                    var m3u8Headers =
+                        "HTTP/1.1 200 OK\r\n" +
+                        "Connection: close\r\n" +
+                        $"Content-Type: {responseContentType}\r\n" +
+                        $"Content-Length: {bodyBytes.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n";
+                    var m3u8HeaderBytes = Encoding.ASCII.GetBytes(m3u8Headers);
+                    await clientStream.WriteAsync(m3u8HeaderBytes, 0, m3u8HeaderBytes.Length, ct);
+                    await clientStream.WriteAsync(bodyBytes, 0, bodyBytes.Length, ct);
+                    await clientStream.FlushAsync(ct);
+                    return;
+                }
+
+                var headerSb = new StringBuilder();
+                headerSb.Append($"HTTP/1.1 {statusCode} {reason}\r\n");
+                headerSb.Append("Connection: close\r\n");
+
+                if (upstreamResp.Content.Headers.ContentType is { } contentType)
+                {
+                    headerSb.Append($"Content-Type: {contentType}\r\n");
                 }
                 else
                 {
-                    bodyBytes = Encoding.UTF8.GetBytes(rawText);
-                    responseContentType = ctHeader == "unknown" ? "application/octet-stream" : ctHeader;
+                    headerSb.Append("Content-Type: application/octet-stream\r\n");
                 }
 
-                var m3u8Headers =
-                    "HTTP/1.1 200 OK\r\n" +
-                    "Connection: close\r\n" +
-                    $"Content-Type: {responseContentType}\r\n" +
-                    $"Content-Length: {bodyBytes.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n";
-                var m3u8HeaderBytes = Encoding.ASCII.GetBytes(m3u8Headers);
-                await clientStream.WriteAsync(m3u8HeaderBytes, 0, m3u8HeaderBytes.Length, ct);
-                await clientStream.WriteAsync(bodyBytes, 0, bodyBytes.Length, ct);
-                await clientStream.FlushAsync(ct);
-                return;
-            }
+                if (upstreamResp.Content.Headers.ContentLength is { } contentLength)
+                {
+                    headerSb.Append($"Content-Length: {contentLength.ToString(CultureInfo.InvariantCulture)}\r\n");
+                }
 
-            var headerSb = new StringBuilder();
-            headerSb.Append($"HTTP/1.1 {statusCode} {reason}\r\n");
-            headerSb.Append("Connection: close\r\n");
+                if (upstreamResp.Content.Headers.ContentRange is { } contentRange)
+                {
+                    headerSb.Append($"Content-Range: {contentRange}\r\n");
+                }
 
-            if (upstreamResp.Content.Headers.ContentType is { } contentType)
-            {
-                headerSb.Append($"Content-Type: {contentType}\r\n");
-            }
-            else
-            {
-                headerSb.Append("Content-Type: application/octet-stream\r\n");
-            }
+                if (upstreamResp.Headers.AcceptRanges.Count > 0)
+                {
+                    headerSb.Append($"Accept-Ranges: {string.Join(", ", upstreamResp.Headers.AcceptRanges)}\r\n");
+                }
+                else
+                {
+                    headerSb.Append("Accept-Ranges: bytes\r\n");
+                }
 
-            if (upstreamResp.Content.Headers.ContentLength is { } contentLength)
-            {
-                headerSb.Append($"Content-Length: {contentLength.ToString(CultureInfo.InvariantCulture)}\r\n");
-            }
+                headerSb.Append("\r\n");
+                var headerBytes = Encoding.ASCII.GetBytes(headerSb.ToString());
+                await clientStream.WriteAsync(headerBytes, 0, headerBytes.Length, ct);
 
-            if (upstreamResp.Content.Headers.ContentRange is { } contentRange)
-            {
-                headerSb.Append($"Content-Range: {contentRange}\r\n");
-            }
-
-            if (upstreamResp.Headers.AcceptRanges.Count > 0)
-            {
-                headerSb.Append($"Accept-Ranges: {string.Join(", ", upstreamResp.Headers.AcceptRanges)}\r\n");
-            }
-            else
-            {
-                headerSb.Append("Accept-Ranges: bytes\r\n");
-            }
-
-            headerSb.Append("\r\n");
-            var headerBytes = Encoding.ASCII.GetBytes(headerSb.ToString());
-            await clientStream.WriteAsync(headerBytes, 0, headerBytes.Length, ct);
-
-            if (!isHead)
-            {
+                if (!isHead)
+                {
 #if NET8_0_OR_GREATER
-                using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync(ct);
+                    using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync(ct);
 #else
-                using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync();
+                    using var bodyStream = await upstreamResp.Content.ReadAsStreamAsync();
 #endif
-                await bodyStream.CopyToAsync(clientStream, 64 * 1024, ct);
-            }
+                    await bodyStream.CopyToAsync(clientStream, 64 * 1024, ct);
+                }
 
-            await clientStream.FlushAsync(ct);
+                await clientStream.FlushAsync(ct);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -211,6 +208,67 @@ public sealed class MediaProxyHandler : IDisposable
                 // Ignore broken pipe
             }
         }
+    }
+
+    private async Task<(HttpResponseMessage Response, Uri FinalUri, int RedirectCount)> SendWithRedirectsAsync(
+        HttpMethod method,
+        Uri initialUri,
+        string? rangeHeader,
+        CancellationToken ct)
+    {
+        var currentUri = initialUri;
+        CdnHeaderRules.TryGetMatchedRuleHeaders(initialUri, out var inheritedHeaders);
+
+        for (var hop = 0; hop <= MaxRedirects; hop++)
+        {
+            if (CdnHeaderRules.TryGetMatchedRuleHeaders(currentUri, out var matchedHeaders))
+            {
+                inheritedHeaders = matchedHeaders;
+            }
+
+            using var req = new HttpRequestMessage(method, currentUri);
+            foreach (var kv in inheritedHeaders)
+            {
+                req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            }
+
+            if (!M3u8Rewriter.IsM3u8Url(currentUri) && !string.IsNullOrWhiteSpace(rangeHeader))
+            {
+                req.Headers.TryAddWithoutValidation("Range", rangeHeader);
+            }
+
+            var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!IsRedirectStatus(resp.StatusCode) || hop == MaxRedirects)
+            {
+                var reportedUri = resp.RequestMessage?.RequestUri ?? currentUri;
+                return (resp, reportedUri, hop);
+            }
+
+            var locationUri = resp.Headers.Location;
+            string? rawLocation = locationUri?.OriginalString;
+            if (string.IsNullOrWhiteSpace(rawLocation) && resp.Headers.TryGetValues("Location", out var locValues))
+            {
+                rawLocation = locValues.FirstOrDefault();
+            }
+
+            if (string.IsNullOrWhiteSpace(rawLocation) ||
+                !Uri.TryCreate(currentUri, rawLocation!.Trim(), out var nextUri) ||
+                (nextUri.Scheme != Uri.UriSchemeHttp && nextUri.Scheme != Uri.UriSchemeHttps))
+            {
+                return (resp, currentUri, hop);
+            }
+
+            resp.Dispose();
+            currentUri = nextUri;
+        }
+
+        throw new InvalidOperationException("Exceeded maximum redirect hops.");
+    }
+
+    private static bool IsRedirectStatus(HttpStatusCode statusCode)
+    {
+        var code = (int)statusCode;
+        return code is 301 or 302 or 303 or 307 or 308;
     }
 
     private static async Task WriteSimpleErrorAsync(NetworkStream stream, int code, string reason, string body, CancellationToken ct)

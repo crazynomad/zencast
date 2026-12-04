@@ -5,6 +5,7 @@ namespace Zencast.Core.Player;
 /// </summary>
 public interface IMediaPlayerBackend
 {
+    event EventHandler? PlaybackCompleted;
     Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct);
     Task PlayAsync(CancellationToken ct);
     Task PauseAsync(CancellationToken ct);
