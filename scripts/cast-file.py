@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Serve a local video file with HTTP Range support and cast it to Zencast TV."""
+"""Serve a local video file with HTTP Range + bitrate-aware read-ahead cache and cast to Zencast TV."""
 
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import mimetypes
 import os
 import re
+import shutil
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -20,6 +24,12 @@ from urllib.parse import quote, unquote, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
 
 CHUNK_SIZE = 256 * 1024
+BLOCK_SIZE = 512 * 1024
+DEFAULT_BUFFER_SECONDS = 30.0
+MIN_AUTO_BUFFER_BYTES = 8 * 1024 * 1024
+MAX_AUTO_BUFFER_BYTES = 256 * 1024 * 1024
+VBR_HEADROOM = 1.25
+
 SSDP_ADDR = "239.255.255.250"
 SSDP_PORT = 1900
 
@@ -47,6 +57,295 @@ def guess_content_type(file_path: str) -> str:
         return CONTENT_TYPE_MAP[ext]
     guessed, _ = mimetypes.guess_type(file_path)
     return guessed or "application/octet-stream"
+
+
+def probe_media_bitrate(
+    file_path: str, file_size: int
+) -> Tuple[int, Optional[float], str]:
+    """
+    Detect total bitrate (bps) and duration (seconds) via ffprobe,
+    falling back to a conservative file-size heuristic if unavailable.
+    """
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=bit_rate,duration",
+                    "-of",
+                    "json",
+                    file_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                fmt = json.loads(proc.stdout).get("format") or {}
+                duration: Optional[float] = None
+                raw_dur = fmt.get("duration")
+                if raw_dur is not None:
+                    try:
+                        parsed_dur = float(raw_dur)
+                        if math.isfinite(parsed_dur) and parsed_dur > 0:
+                            duration = parsed_dur
+                    except (TypeError, ValueError):
+                        pass
+
+                raw_br = fmt.get("bit_rate")
+                if raw_br is not None:
+                    try:
+                        parsed_br = int(float(raw_br))
+                        if parsed_br > 0:
+                            return (parsed_br, duration, "ffprobe 实测")
+                    except (TypeError, ValueError):
+                        pass
+
+                if duration is not None and file_size > 0:
+                    derived_br = max(1, int((file_size * 8.0) / duration))
+                    return (derived_br, duration, "ffprobe 实测")
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            pass
+
+    mb = file_size / (1024 * 1024)
+    if mb < 500:
+        estimated = 8_000_000
+    elif mb < 4096:
+        estimated = 16_000_000
+    elif mb < 15360:
+        estimated = 32_000_000
+    else:
+        estimated = 60_000_000
+    return (estimated, None, "按体积估算")
+
+
+def compute_buffer_bytes(
+    bitrate_bps: int,
+    file_size: int,
+    buffer_seconds: float,
+    buffer_mb_override: Optional[float],
+) -> int:
+    """Compute bounded read-ahead cache size in bytes based on bitrate or explicit override."""
+    if file_size <= 0:
+        return 0
+
+    if buffer_mb_override is not None:
+        if buffer_mb_override <= 0:
+            return 0
+        manual_bytes = max(1, int(buffer_mb_override * 1024 * 1024))
+        return min(file_size, manual_bytes)
+
+    secs = max(1.0, buffer_seconds)
+    desired = int((max(1, bitrate_bps) / 8.0) * secs * VBR_HEADROOM)
+    clamped = max(MIN_AUTO_BUFFER_BYTES, min(MAX_AUTO_BUFFER_BYTES, desired))
+    target = min(file_size, clamped)
+    if target < file_size:
+        aligned = ((target + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
+        return min(file_size, aligned)
+    return target
+
+
+class ReadAheadFileCache:
+    """Thread-safe bounded LRU memory cache with a background sequential prefetcher."""
+
+    def __init__(
+        self,
+        file_path: str,
+        file_size: int,
+        buffer_bytes: int,
+        block_size: int = BLOCK_SIZE,
+    ) -> None:
+        if file_size <= 0 or buffer_bytes <= 0 or block_size <= 0:
+            raise ValueError("file_size, buffer_bytes, and block_size must be positive")
+
+        self._file_path = file_path
+        self._file_size = file_size
+        self._block_size = block_size
+        self._total_blocks = max(1, math.ceil(file_size / block_size))
+        self._max_blocks = max(2, math.ceil(buffer_bytes / block_size))
+        self._ahead_blocks = max(1, self._max_blocks - 2)
+
+        self._fd = os.open(file_path, os.O_RDONLY)
+        self._io_lock = threading.Lock()
+        self._cond = threading.Condition()
+        self._cache: OrderedDict[int, bytes] = OrderedDict()
+        self._in_flight: set[int] = set()
+        self._cursor_block = -1
+        self._closed = False
+
+        self._thread = threading.Thread(
+            target=self._prefetch_loop, name="zencast-readahead", daemon=True
+        )
+        self._thread.start()
+
+    @property
+    def max_blocks(self) -> int:
+        return self._max_blocks
+
+    @property
+    def cached_blocks(self) -> int:
+        with self._cond:
+            return len(self._cache)
+
+    def has_block_cached(self, block_idx: int) -> bool:
+        with self._cond:
+            return block_idx in self._cache
+
+    def _read_block_from_disk(self, block_idx: int) -> bytes:
+        offset = block_idx * self._block_size
+        expected = min(self._block_size, self._file_size - offset)
+        if expected <= 0:
+            return b""
+
+        if hasattr(os, "pread"):
+            chunks = []
+            remaining = expected
+            pos = offset
+            while remaining > 0:
+                part = os.pread(self._fd, remaining, pos)
+                if not part:
+                    break
+                chunks.append(part)
+                read_len = len(part)
+                pos += read_len
+                remaining -= read_len
+            return b"".join(chunks)
+
+        with self._io_lock:
+            os.lseek(self._fd, offset, os.SEEK_SET)
+            chunks = []
+            remaining = expected
+            while remaining > 0:
+                part = os.read(self._fd, remaining)
+                if not part:
+                    break
+                chunks.append(part)
+                remaining -= len(part)
+            return b"".join(chunks)
+
+    def _evict_if_needed_locked(self) -> None:
+        if len(self._cache) <= self._max_blocks:
+            return
+
+        prot_start = max(0, self._cursor_block)
+        prot_end = min(self._total_blocks, prot_start + self._ahead_blocks + 1)
+
+        while len(self._cache) > self._max_blocks:
+            victim: Optional[int] = None
+            for key in self._cache:
+                if not (prot_start <= key < prot_end):
+                    victim = key
+                    break
+            if victim is not None:
+                self._cache.pop(victim)
+            else:
+                self._cache.popitem(last=False)
+
+    def read_chunk(self, offset: int, max_len: int) -> bytes:
+        """Read up to max_len bytes starting at offset, updating prefetch cursor."""
+        if offset < 0 or offset >= self._file_size or max_len <= 0:
+            return b""
+
+        block_idx = offset // self._block_size
+        inner = offset % self._block_size
+
+        with self._cond:
+            if self._closed:
+                return b""
+
+            if self._cursor_block != block_idx:
+                self._cursor_block = block_idx
+                self._cond.notify_all()
+
+            while True:
+                if self._closed:
+                    return b""
+
+                cached = self._cache.get(block_idx)
+                if cached is not None:
+                    self._cache.move_to_end(block_idx)
+                    return cached[inner : inner + max_len]
+
+                if block_idx in self._in_flight:
+                    self._cond.wait(timeout=0.5)
+                    continue
+
+                self._in_flight.add(block_idx)
+                break
+
+        data: Optional[bytes] = None
+        try:
+            data = self._read_block_from_disk(block_idx)
+        finally:
+            with self._cond:
+                self._in_flight.discard(block_idx)
+                if data is not None and not self._closed:
+                    self._cache[block_idx] = data
+                    self._cache.move_to_end(block_idx)
+                    self._evict_if_needed_locked()
+                self._cond.notify_all()
+
+        return data[inner : inner + max_len]
+
+    def _prefetch_loop(self) -> None:
+        while True:
+            target_block: Optional[int] = None
+            with self._cond:
+                if self._closed:
+                    return
+
+                start_b = max(0, self._cursor_block + 1)
+                end_b = min(self._total_blocks, start_b + self._ahead_blocks)
+                for b in range(start_b, end_b):
+                    if b not in self._cache and b not in self._in_flight:
+                        target_block = b
+                        self._in_flight.add(b)
+                        break
+
+                if target_block is None:
+                    self._cond.wait(timeout=0.5)
+                    continue
+
+            data: Optional[bytes] = None
+            failed = False
+            try:
+                data = self._read_block_from_disk(target_block)
+            except OSError:
+                failed = True
+            finally:
+                with self._cond:
+                    self._in_flight.discard(target_block)
+                    if data is not None and not self._closed:
+                        self._cache[target_block] = data
+                        self._evict_if_needed_locked()
+                    self._cond.notify_all()
+
+            if failed:
+                time.sleep(0.5)
+
+    def close(self) -> None:
+        """Stop the background prefetcher and release cached memory and file descriptor."""
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = True
+            self._cond.notify_all()
+
+        self._thread.join(timeout=2.0)
+
+        with self._cond:
+            self._cache.clear()
+            if self._fd >= 0:
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = -1
 
 
 def parse_byte_range(
@@ -96,12 +395,26 @@ def parse_byte_range(
 
 
 def make_file_handler(
-    file_path: str, expected_url_path: str, content_type: str, file_size: int
+    file_path: str,
+    expected_url_path: str,
+    content_type: str,
+    file_size: int,
+    cache: Optional[ReadAheadFileCache] = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Create a thread-safe single-file HTTP handler supporting HTTP Range."""
 
     class SingleFileRangeHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024
+                )
+            except OSError:
+                pass
 
         def do_HEAD(self) -> None:
             self._serve(send_body=False)
@@ -161,16 +474,29 @@ def make_file_handler(
                 return
 
             try:
-                with open(file_path, "rb") as fp:
-                    fp.seek(start)
+                if cache is not None:
+                    pos = start
                     remaining = length
                     while remaining > 0:
-                        chunk = fp.read(min(CHUNK_SIZE, remaining))
+                        chunk = cache.read_chunk(pos, min(CHUNK_SIZE, remaining))
                         if not chunk:
                             break
                         self.wfile.write(chunk)
-                        remaining -= len(chunk)
+                        read_len = len(chunk)
+                        pos += read_len
+                        remaining -= read_len
                     self.wfile.flush()
+                else:
+                    with open(file_path, "rb") as fp:
+                        fp.seek(start)
+                        remaining = length
+                        while remaining > 0:
+                            chunk = fp.read(min(CHUNK_SIZE, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                        self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 # Normal when player closes connection on seek or stop.
                 return
@@ -280,6 +606,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="本机对外广播局域网 IP（默认自动识别与电视同网段的出口 IP）",
     )
     parser.add_argument(
+        "--buffer-seconds",
+        type=float,
+        default=DEFAULT_BUFFER_SECONDS,
+        help=f"按码率自动预读的目标缓冲秒数（默认 {DEFAULT_BUFFER_SECONDS:.0f} 秒）",
+    )
+    parser.add_argument(
+        "--buffer-mb",
+        type=float,
+        default=None,
+        help="手动指定内存预读缓冲上限（MB）；设为 0 可关闭预读缓冲",
+    )
+    parser.add_argument(
         "--no-stop",
         action="store_true",
         help="按 Ctrl+C 退出脚本时不通知电视停止播放",
@@ -341,7 +679,19 @@ def main() -> int:
     file_size = os.path.getsize(file_path)
     content_type = guess_content_type(file_path)
 
-    handler_cls = make_file_handler(file_path, "/" + filename, content_type, file_size)
+    bitrate_bps, _duration_sec, bitrate_source = probe_media_bitrate(file_path, file_size)
+    buffer_bytes = compute_buffer_bytes(
+        bitrate_bps, file_size, args.buffer_seconds, args.buffer_mb
+    )
+    cache: Optional[ReadAheadFileCache] = (
+        ReadAheadFileCache(file_path, file_size, buffer_bytes)
+        if buffer_bytes > 0
+        else None
+    )
+
+    handler_cls = make_file_handler(
+        file_path, "/" + filename, content_type, file_size, cache=cache
+    )
     server = ThreadingHTTPServer(("0.0.0.0", args.port), handler_cls)
     server.daemon_threads = True
     bound_port = server.server_address[1]
@@ -361,6 +711,19 @@ def main() -> int:
     try:
         print(f"目标电视：{device_name} ({tv_base})")
         print(f"媒体文件：{filename} ({file_size / (1024 * 1024):.1f} MB, {content_type})")
+        print(f"视频码率：{bitrate_bps / 1_000_000:.1f} Mbps（{bitrate_source}）")
+        if cache is not None:
+            buf_mb = buffer_bytes / (1024 * 1024)
+            if args.buffer_mb is not None:
+                print(
+                    f"内存预读：{buf_mb:.1f} MB（手动指定，{BLOCK_SIZE // 1024} KB/块）"
+                )
+            else:
+                print(
+                    f"内存预读：{buf_mb:.1f} MB（自动按 {max(1.0, args.buffer_seconds):.0f}s × {VBR_HEADROOM:g}x 峰值余量计算，{BLOCK_SIZE // 1024} KB/块）"
+                )
+        else:
+            print("内存预读：已关闭")
         print(f"本机推流：{media_url}")
         print("正在推送播放...", flush=True)
 
@@ -377,6 +740,8 @@ def main() -> int:
         print("\n正在关闭本地推流服务...", flush=True)
         server.shutdown()
         server.server_close()
+        if cache is not None:
+            cache.close()
         if not args.no_stop:
             try:
                 http_json(
