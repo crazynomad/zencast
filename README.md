@@ -4,21 +4,20 @@
 
 # Zencast
 
-**An open-source, ad-free DLNA MediaRenderer & Photo Frame for Samsung Tizen Smart TVs**
+**Ad-free video & photo casting for Samsung Smart TVs**
 
-Built with a zero-dependency .NET core and an in-app anti-hotlink proxy — cast videos and photos smoothly without pre-roll ads, 403 hotlink errors, or broken HLS streams.
+Cast videos and photos from your phone to your Samsung TV cleanly — no pre-roll ads, no paywalls, no mysterious playback errors.
 
 <p>
-  <a href="https://github.com/crazynomad/zencast/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/crazynomad/zencast/build.yml?style=for-the-badge&label=CI%20Build" alt="CI Build" /></a>
-  <a href="https://github.com/crazynomad/zencast/releases"><img src="https://img.shields.io/github/v/release/crazynomad/zencast?style=for-the-badge&include_prereleases&label=Release&color=0ea5e9" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/Tizen-5.0%20--%209.0%2B-1428a0?style=for-the-badge&logo=samsung&logoColor=white" alt="Tizen 5.0 - 9.0+" />
-  <img src="https://img.shields.io/badge/.NET-Zero%20Deps-512bd4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET Zero Dependencies" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge" alt="MIT License" /></a>
+  <a href="https://github.com/crazynomad/zencast/releases"><img src="https://img.shields.io/github/v/release/crazynomad/zencast?style=for-the-badge&include_prereleases&label=Latest%20Release&color=0ea5e9" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Samsung%20TV-2019%2B%20(Tizen%205.0%2B)-1428a0?style=for-the-badge&logo=samsung&logoColor=white" alt="Samsung TV 2019+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Free%20%26%20Open%20Source-MIT-10b981?style=for-the-badge" alt="Free & Open Source" /></a>
+  <a href="https://github.com/crazynomad/zencast/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/crazynomad/zencast/build.yml?style=for-the-badge&label=Build" alt="Build" /></a>
 </p>
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Why Zencast](#why-zencast) · [Features](#features) · [Installation](#installation) · [Remote Control](#remote-control) · [Architecture](#architecture) · [Permissions & Privacy](#permissions--privacy) · [Developer Guide](#developer-quick-start)
+[Why Zencast](#why-zencast) · [What You Can Do](#what-you-can-do) · [3-Minute Setup](#3-minute-setup) · [Remote Controls](#remote-controls) · [Privacy](#privacy--permissions) · [For Developers](#for-developers)
 
 </div>
 
@@ -26,162 +25,132 @@ Built with a zero-dependency .NET core and an in-app anti-hotlink proxy — cast
 
 ## Why Zencast
 
-Samsung Tizen TVs deliver great picture quality, yet built-in DLNA struggles with modern streaming CDNs and commercial casting apps clutter the living room with ads and subscriptions.
+Samsung TVs have stunning screens, but casting from your phone often leaves you stuck between two bad choices: the TV's built-in receiver fails to load many streaming apps, while third-party casting apps fill your living room with pop-up ads and subscriptions.
 
-| Capability | Built-in Samsung DLNA | Commercial Cast Apps | **Zencast** |
+| Everyday Experience | Built-in TV Casting | Commercial Cast Apps | **Zencast** |
 | :--- | :---: | :---: | :---: |
-| **Ad-free & 100% Open Source (MIT)** | ✅ | ❌ | ✅ |
-| **Anti-hotlink `Referer` / `UA` Proxy & Redirects** | ❌ | ⚠️ Partial | ✅ |
-| **On-the-fly `.m3u8` Rewrite + Gzip Decompression** | ❌ | ⚠️ Partial | ✅ |
-| **Standard DLNA Photo Casting + EXIF Auto-Rotate** | ⚠️ Basic | ⚠️ Ads / Paywall | ✅ |
-| **Minimalist Living-Room UI & Live Speed Badge** | ❌ | ❌ | ✅ |
-| **Zero-install QR Web Remote & Live Logs (`/cast`, `/logs`)** | ❌ | ❌ | ✅ |
-| **Universal `.tpk` Across Tizen 5.0–9.0+ (2019–2026+)** | Native | ❌ Often Blocked | ✅ |
+| **100% Free & Zero Ads** | ✅ | ❌ | ✅ |
+| **Works reliably with Bilibili, iQIYI, VLC, BubbleUPnP & more** | ❌ Often fails | ⚠️ Hit or miss | ✅ |
+| **Smooth seeking & automatic next-episode playback** | ❌ | ⚠️ Paid tier | ✅ |
+| **Photo casting with portrait auto-rotation** | ⚠️ Upside-down / cramped | ⚠️ Ads / Paywall | ✅ |
+| **Clean living-room screen anyone in the family can use** | ❌ | ❌ | ✅ |
+| **Works on 2019–2026+ Samsung TVs (no extra TV box needed)** | Built-in | ❌ Often removed | ✅ |
+| **No account login, no tracking** | ✅ | ❌ | ✅ |
 
 ---
 
-## Features
+## What You Can Do
 
-### 1. Standard UPnP / DLNA MediaRenderer (Video, Audio & Photos)
-- **Universal Discovery**: SSDP multicast on UDP `239.255.255.250:1900` (`SO_REUSEADDR` + `SO_REUSEPORT` fallback to coexist cleanly with Samsung SmartThings services).
-- **Broad Sender Compatibility**: Works with BubbleUPnP, VLC, Web Video Caster, Bilibili, iQIYI, Tencent Video, Youku, Migu Video, Quark, and Android gallery DLNA apps.
-- **Seamless Auto-Advance**: Supports `SetNextAVTransportURI` for continuous multi-episode playback.
-- **Living-Room Photo Frame**: Advertises `image/jpeg`, `image/png`, `image/webp`, `image/gif`, and `image/bmp` in `ConnectionManager`; features zero-dependency JPEG EXIF orientation correction, TV-resolution downsampled decoding (OOM protection up to 25 MB), and rapid-swipe cancellation.
+### 🎬 Watch Videos on the Big Screen Without Ads
+Open your favorite video app (Bilibili, iQIYI, Tencent Video, Youku, Migu, Quark, BubbleUPnP, VLC, Web Video Caster, etc.), tap the **TV / Cast** button, and choose your Samsung TV. Zencast handles tricky video links behind the scenes so playback starts fast, scrubbing feels responsive, and multi-episode shows roll right into the next episode.
 
-### 2. Built-in Local Anti-Hotlink & HLS Proxy (`/proxy`)
-- **Per-CDN Header Injection**: Automatically supplies required `Referer` and `User-Agent` headers while keeping unrelated international streams (e.g. generic `akamaized.net` CDNs) untouched.
-- **Redirect & Range Integrity**: Preserves headers across `301/302/307/308` cross-host redirects and forwards byte `Range` requests for instant seeking.
-- **Smart HLS Handling**: Decompresses `gzip` / `deflate` `.m3u8` playlists and rewrites relative segment, init map, and key URIs on the fly with streaming zero-buffer forwarding.
+### 🖼️ Share Photos from Your Phone
+Cast photos directly from supported Android galleries, cloud drives, or DLNA apps. Portrait photos taken on your phone rotate upright automatically, large high-megapixel shots load safely without crashing your TV, and you can still rotate any photo 90° anytime with the TV remote.
 
-### 3. Designed for the Living Room (10-Foot UI & Bilingual)
-- **Minimalist Standby Screen**: Shows only your TV device name, ready status pill, and a single clear cast prompt — keeping technical clutter out of sight for family and guests.
-- **Secondary Settings & Debug Overlay**: Press `OK / ▲ / Menu` on your TV remote to adjust **Device Name** (quick room presets via `◀ / ▶` or native TV keyboard via `OK`), **Real-Time Speed Badge**, **Playful / Minimal Buffering Prompts**, and **Interface Language**, alongside the `/cast` QR code and LAN/SSDP diagnostics.
-- **Bilingual Auto-Adaptation**: Automatically follows `SystemSettings.LocaleLanguage` on TV and `Accept-Language` in the browser (`Auto / English / 简体中文`).
-- **Built-in Web Console & Diagnostics**: Visit `http://<TV_IP>:8088/cast` to control playback, push stream URLs, or rename your TV from any phone; visit `/logs` for live dark-themed diagnostics without `sdb dlog`.
+### 🛋️ Designed for Family Living Rooms
+- **Calm, Minimalist Home Screen**: When idle, your TV shows only its friendly name (e.g., *Living Room TV*), a green ready badge, and one simple line of instructions — no technical clutter.
+- **Customize Right from Your Couch**: Press `OK`, `▲`, or `Menu` on your TV remote to switch room names (`Living Room TV`, `Bedroom TV`, etc.) or type any custom name with the TV keyboard, toggle the subtle top-right live download speed badge, switch between playful or minimal loading messages, and pick **English / 简体中文 / Auto**.
+- **Handy Phone Backup Remote**: Prefer typing on your phone? Scan the QR code inside Settings & Debug to rename your TV, pause/seek playback, or paste a video link directly from your phone browser — no extra app needed.
 
 ---
 
-## Installation
+## 3-Minute Setup
 
 > [!TIP]
-> **No Tizen Studio required.** Use **Apps2Samsung** on Windows, macOS, Linux, Android, or iOS — it automatically handles Samsung DUID developer certificates and `sdb` deployment.
+> **No computer skills or heavy developer tools required.** You can install Zencast onto your Samsung TV from a Windows PC, Mac, Linux, Android phone, or iPhone using the free **Apps2Samsung** tool.
 
-### Option 1: Apps2Samsung (Recommended)
+1. **Download Zencast**: Grab the latest `.tpk` file from [**GitHub Releases**](https://github.com/crazynomad/zencast/releases).
+2. **Turn on Developer Mode on your TV**:
+   - Open **Apps** on your Samsung TV.
+   - Using your remote, press **`1` `2` `3` `4` `5`**.
+   - Switch **Developer Mode** to **On**, type in your computer or phone's local Wi-Fi IP address, and **restart the TV**.
+3. **Install with Apps2Samsung**:
+   - Open **Apps2Samsung**, select your TV, pick the downloaded `.tpk` file, and click **Install**.
+   - Launch **Zencast** on your TV, make sure your phone is on the same Wi-Fi, and start casting!
 
-1. Download the latest `org.zencast.tv-*.tpk` from [**GitHub Releases**](https://github.com/crazynomad/zencast/releases).
-2. On your Samsung TV, open **Apps**, press **`1` `2` `3` `4` `5`** on the remote, turn **Developer Mode** **On**, enter your computer or phone's local IP address, and **reboot the TV**.
-3. Open **Apps2Samsung**, select your TV and the downloaded `.tpk` file, and click **Install**.
-4. Launch **Zencast** from your TV's Apps row and cast from any DLNA app on the same Wi-Fi.
+---
+
+## Remote Controls
+
+| When You Are On… | Press | What Happens |
+| :--- | :--- | :--- |
+| **Home Screen** | `OK` / `▲` / `Menu` | Open Settings & QR Console |
+| | `Back` | Close Zencast |
+| **Settings Overlay** | `▲` / `▼` | Move between options |
+| | `◀` / `▶` | Switch room name presets, toggles, or language |
+| | `OK` | Open TV keyboard to type a custom name (or toggle option) |
+| | `Back` / `Menu` | Close Settings |
+| **Watching a Video** | `OK` / `Play-Pause` | Play / Pause |
+| | `◀` / `▶` | Jump backward / forward 10 seconds |
+| | `▲` / `▼` | Show progress bar & episode title |
+| | `Info` / `0` | Show / hide live download speed badge |
+| | `Back` | Stop video and return to home screen |
+| **Viewing a Photo** | `◀` / `▶` | Rotate photo 90° left / right |
+| | `OK` / `▲` / `▼` | Show / hide photo details bar |
+| | `Back` | Exit photo viewer |
+
+---
+
+## Privacy & Permissions
+
+Zencast runs **100% locally on your home Wi-Fi**. It never shows ads, never asks for an account, and never sends usage data anywhere. It requests only three permissions required by Samsung TV to work:
+
+| Permission | Why It Is Needed |
+| :--- | :--- |
+| Local & Internet Network (`privilege/internet`) | Let your phone discover the TV and fetch the videos/photos you cast. |
+| Network Info (`privilege/network.get`) | Read your TV's Wi-Fi IP address so your phone can connect to it. |
+| Keep Screen Awake (`privilege/display`) | Prevent the TV screen saver from interrupting a movie or photo. |
+
+---
+
+## For Developers
 
 <details>
-<summary><b>Option 2: Tizen Studio / <code>sdb</code> CLI (Advanced)</b></summary>
+<summary><b>Architecture, Manual <code>sdb</code> Install, Local Host Testing & Project Docs</b></summary>
 
-1. Enable **Developer Mode** on your Samsung TV as shown above and connect via:
-   ```bash
-   sdb connect <TV_IP>
-   ```
-2. Re-sign `org.zencast.tv-*.tpk` with your Samsung distributor certificate (bound to your TV's DUID) using Tizen Studio Certificate Manager or `tizen package`.
-3. Install onto the TV:
-   ```bash
-   sdb install org.zencast.tv-*.tpk
-   ```
-
-</details>
-
----
-
-## Remote Control
-
-| Screen / Mode | Keys | Action |
-| :--- | :--- | :--- |
-| **Standby** | `OK` / `▲` / `Menu` | Open Settings & Debug Overlay |
-| | `Back` | Exit Zencast |
-| **Settings & Debug** | `▲` / `▼` | Navigate setting rows |
-| | `◀` / `▶` | Cycle room presets, toggle switches, or switch language |
-| | `OK` | Open native TV keyboard (on Device Name) or toggle item |
-| | `Back` / `Menu` | Close overlay (or cancel text editing) |
-| **Video Playback** | `OK` / `Play-Pause` | Play / Pause |
-| | `◀` / `▶` | Seek ±10 seconds with debounced preview |
-| | `▲` / `▼` | Show OSD progress bar |
-| | `Info` / `0` | Toggle top-right live download speed badge |
-| | `Back` | Stop playback and return to standby |
-| **Photo Frame** | `◀` / `▶` | Rotate photo ±90° |
-| | `OK` / `▲` / `▼` | Toggle bottom photo info bar |
-| | `Back` | Exit photo frame and return to standby |
-
----
-
-## Architecture
+### Architecture
 
 ```mermaid
 flowchart LR
     Phone["Phone / DLNA App"] <-->|"SSDP UDP 1900"| SSDP["SsdpServer"]
     Phone -->|"UPnP XML & SOAP"| HTTP["DlnaHttpServer (:8088)"]
-    Phone -.->|"Scan QR / Browser"| WebUI["/cast & /logs"]
-    HTTP -->|"Video / Image URL"| Backend["TizenPlayerBackend"]
+    Phone -.->|"QR / Browser"| WebUI["/cast & /logs"]
+    HTTP -->|"Video / Image URI"| Backend["TizenPlayerBackend"]
     Backend -->|"Stream / Probe"| Proxy["MediaProxyHandler (/proxy)"]
-    Proxy -->|"Headers + 302 + M3U8"| Upstream["Upstream CDN / Media"]
-    Backend -->|"Video"| Video["Tizen.Multimedia.Player"]
+    Proxy -->|"Headers + 302 + M3U8/Gzip"| Upstream["Upstream CDN"]
+    Backend -->|"Hardware Decode"| Video["Tizen.Multimedia.Player"]
     Backend -->|"EXIF + Downsample"| Photo["PhotoOverlayView"]
 ```
 
-<details>
-<summary><b>Project Structure</b></summary>
+- **Zero-dependency core (`Zencast.Core`)**: Targets `netstandard2.0` + `net8.0`, implementing SSDP (`SO_REUSEADDR` + `SO_REUSEPORT`), lenient SOAP/DIDL-Lite parsing, `MediaProxyHandler` (per-CDN `Referer`/`UA` injection, cross-host `302` header preservation, `gzip`/`deflate` `.m3u8` decompression & rewriting, byte `Range` forwarding), JPEG/PNG/GIF/BMP/WebP inspection with EXIF orientation parsing, and bilingual UI strings.
+- **Universal Tizen Package (`Zencast.TizenApp`)**: Built with `Tizen.NET.Sdk/1.2.1` targeting `tizen50` (API 5), forward-compatible across Samsung Tizen 5.0–9.0+ TVs.
 
-```text
-zencast/
-├── src/
-│   ├── Zencast.Core/          # Zero-dependency core (netstandard2.0 + net8.0)
-│   ├── Zencast.DesktopHost/   # Cross-platform host for local testing (none/mpv/vlc/iina)
-│   └── Zencast.TizenApp/      # Samsung Tizen .NET NUI frontend + hardware player
-├── tests/
-│   └── Zencast.Core.Tests/    # xUnit unit & HTTP/SOAP integration tests
-├── docs/
-│   ├── architecture.md        # Architecture & anti-hotlink proxy notes
-│   ├── research.md            # Ecosystem research & Tizen 5.0–9.0 compatibility matrix
-│   └── roadmap.md             # Product roadmap & upcoming milestones
-└── .github/workflows/build.yml
+### Manual `sdb` CLI Installation
+
+1. Enable **Developer Mode** on your TV and connect via `sdb connect <TV_IP>`.
+2. Re-sign `org.zencast.tv-*.tpk` with your Samsung distributor certificate (bound to the TV's DUID).
+3. Run `sdb install org.zencast.tv-*.tpk`.
+
+### Run Locally on Mac / Windows / Linux (`DesktopHost`)
+
+Test DLNA discovery, proxy rules, and `/cast` & `/logs` without a TV or Tizen emulator (requires [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)):
+
+```bash
+dotnet run --project src/Zencast.DesktopHost -- --name "Zencast Mac" --port 8088 --player mpv --lang en
+dotnet test Zencast.sln -c Release
 ```
+
+Flags: `--name`, `--port`, `--ip`, `--lang <auto|en|zh-CN>`, `--player <none|mpv|vlc|iina>`.
+
+### Further Reading
+- [Architecture Design](docs/architecture.md)
+- [Tizen 5.0–9.0 & Ecosystem Research](docs/research.md)
+- [Product Roadmap](docs/roadmap.md)
 
 </details>
 
 ---
 
-## Permissions & Privacy
-
-Zencast makes **zero analytics or external telemetry connections** and declares only the three minimum privileges required in [`tizen-manifest.xml`](src/Zencast.TizenApp/tizen-manifest.xml):
-
-| Privilege | Purpose |
-| :--- | :--- |
-| `http://tizen.org/privilege/internet` | Run the local DLNA HTTP/SOAP server, SSDP UDP discovery, and local stream proxy. |
-| `http://tizen.org/privilege/network.get` | Resolve the TV's LAN IPv4 address for SSDP announcements and QR console URLs. |
-| `http://tizen.org/privilege/display` | Keep the TV screen awake (`PowerLock.DisplayNormal`) during active video or photo casting. |
-
----
-
-## Developer Quick Start
-
-Debug DLNA protocols, proxy rules, and the `/cast` & `/logs` web pages directly on macOS, Windows, or Linux without needing a Samsung TV or emulator:
-
-1. Install [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
-2. Start `DesktopHost`:
-   ```bash
-   dotnet run --project src/Zencast.DesktopHost -- --name "Zencast Mac" --port 8088 --player mpv --lang en
-   ```
-   - `--name <name>`: Advertised DLNA device name (default `Zencast Mac`)
-   - `--port <port>`: HTTP/SOAP/proxy port (default `8088`)
-   - `--ip <ipv4>`: Override advertised LAN IPv4 address
-   - `--lang <auto|en|zh-CN>`: Override host console/default language (default `auto`)
-   - `--player <none|mpv|vlc|iina>`: Local media player backend (`none` logs playback only)
-3. Run the test suite:
-   ```bash
-   dotnet test Zencast.sln -c Release
-   ```
-
-**Further Reading**: [Architecture Design](docs/architecture.md) · [Tizen & Ecosystem Research](docs/research.md) · [Roadmap](docs/roadmap.md)
-
----
-
 <div align="center">
-Released under the <a href="LICENSE">MIT License</a>.
+Made for a cleaner living room · Released under the <a href="LICENSE">MIT License</a>.
 </div>

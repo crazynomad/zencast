@@ -4,114 +4,113 @@
 
 # Zencast
 
-**面向三星 Tizen OS 智能电视的开源无广告 DLNA 投屏与客厅相框接收端**
+**专为三星智能电视打造的免费、无广告投屏接收端**
 
-纯 .NET 零第三方依赖内核 + 内置本地防盗链 HTTP 代理 —— 告别开屏贴片广告、403 防盗链黑屏与 `.m3u8` 分片失败。
+把手机里的视频和照片干净地投上三星电视 —— 没有开屏贴片广告、不收费、告别莫名其妙的黑屏报错。
 
 <p>
-  <a href="https://github.com/crazynomad/zencast/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/crazynomad/zencast/build.yml?style=for-the-badge&label=CI%20Build" alt="CI Build" /></a>
-  <a href="https://github.com/crazynomad/zencast/releases"><img src="https://img.shields.io/github/v/release/crazynomad/zencast?style=for-the-badge&include_prereleases&label=Release&color=0ea5e9" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/Tizen-5.0%20--%209.0%2B-1428a0?style=for-the-badge&logo=samsung&logoColor=white" alt="Tizen 5.0 - 9.0+" />
-  <img src="https://img.shields.io/badge/.NET-Zero%20Deps-512bd4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET Zero Dependencies" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge" alt="MIT License" /></a>
+  <a href="https://github.com/crazynomad/zencast/releases"><img src="https://img.shields.io/github/v/release/crazynomad/zencast?style=for-the-badge&include_prereleases&label=Latest%20Release&color=0ea5e9" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/三星电视-2019款及以后%20(Tizen%205.0%2B)-1428a0?style=for-the-badge&logo=samsung&logoColor=white" alt="Samsung TV 2019+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/开源免费-MIT-10b981?style=for-the-badge" alt="MIT License" /></a>
+  <a href="https://github.com/crazynomad/zencast/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/crazynomad/zencast/build.yml?style=for-the-badge&label=Build" alt="Build" /></a>
 </p>
 
 [English](README.md) · **简体中文**
 
-[为什么选择 Zencast](#为什么选择-zencast) · [核心特性](#核心特性) · [安装指南](#安装指南) · [遥控器快捷键](#遥控器快捷键) · [架构与数据流](#架构与数据流) · [权限与隐私说明](#权限与隐私说明) · [开发者联调](#开发者联调)
+[为什么需要它](#为什么需要-zencast) · [日常怎么用](#日常怎么用) · [三分钟安装](#三分钟安装) · [遥控器按键](#遥控器按键) · [隐私与权限](#隐私与权限) · [开发者专区](#开发者专区)
 
 </div>
 
 ---
 
-## 为什么选择 Zencast
+## 为什么需要 Zencast
 
-三星 Tizen 电视画质出色且无开机广告，但系统自带 DLNA 面对国内视频防盗链和 HLS 鉴权经常直接报错，而第三方商业投屏软件又充斥着开屏广告和会员付费墙。
+三星电视画质很好还没有开机广告，但一到手机投屏就特别闹心：**系统自带投屏放国内视频 App 经常转圈黑屏**，而第三方商业投屏软件要么 **装不上**，要么 **每次投屏都要看 30 秒广告、开会员**。Zencast 就是为了彻底解决这个烦恼而做的：
 
-| 核心能力 | 三星原生 DLNA | 商业投屏软件 | **Zencast** |
+| 日常投屏体验 | 三星自带投屏 | 商业投屏软件 | **Zencast** |
 | :--- | :---: | :---: | :---: |
-| **无广告 & 完全开源（MIT）** | ✅ | ❌ | ✅ |
-| **国内 CDN 防盗链 `Referer` / `UA` 代理** | ❌ | ⚠️ 闭源黑盒 | ✅ |
-| **`.m3u8` 实时重写 + Gzip 解压 + 302 保头** | ❌ | ⚠️ 部分支持 | ✅ |
-| **标准 DLNA 照片投屏 + EXIF 自动转正** | ⚠️ 简陋 | ⚠️ 常带广告/限免 | ✅ |
-| **极简客厅待机页 + 实时网速浮窗** | ❌ | ❌ | ✅ |
-| **扫码网页遥控 & 免插线实时日志 (`/cast`, `/logs`)** | ❌ | ❌ | ✅ |
-| **跨代通用 `.tpk`（Tizen 5.0–9.0+ / 2019–2026+）** | 系统内置 | ❌ 商店下架/限制多 | ✅ |
+| **彻底免费、零开屏/贴片广告** | ✅ | ❌ | ✅ |
+| **B 站 / 爱奇艺 / 腾讯 / 优酷 / 咪咕 / 网盘一投就播** | ❌ 经常失败 | ⚠️ 时好时坏 | ✅ |
+| **拖拽快进顺畅 & 追剧自动连播下一集** | ❌ | ⚠️ 常需付费 | ✅ |
+| **手机照片直接投屏 & 竖屏照片自动转正** | ⚠️ 经常歪掉 | ⚠️ 带广告/限免 | ✅ |
+| **客厅极简大屏界面，老人小孩都能用** | ❌ | ❌ | ✅ |
+| **2019 年至今三星电视通用，不用再买电视盒子** | 系统内置 | ❌ 商店下架/限制多 | ✅ |
+| **无需登录账号，不上传任何隐私数据** | ✅ | ❌ | ✅ |
 
 ---
 
-## 核心特性
+## 日常怎么用
 
-### 1. 标准 UPnP / DLNA 音视频与相框接收
-- **稳定组播发现**：基于 UDP `239.255.255.250:1900` 实现 SSDP 发现，支持 `SO_REUSEADDR` 与 `SO_REUSEPORT` 端口复用，可与三星系统服务和平共处。
-- **全平台 App 兼容**：支持 B 站、爱奇艺、腾讯视频、优酷、咪咕视频、夸克、网盘等中文 App，以及 BubbleUPnP / VLC / Web Video Caster 等通用 DLNA 发送端。
-- **自动连播**：支持 `SetNextAVTransportURI`，剧集播完自动衔接下一集。
-- **标准 DLNA 客厅相框**：在 `ConnectionManager` 声明 `image/jpeg`、`image/png`、`image/webp`、`image/gif`、`image/bmp`；内置零依赖 JPEG EXIF 方向自动转正、按电视分辨率降采样防 OOM（上限 `25 MB`）与快速划图防竞态取消。
+### 🎬 追剧看视频，点一下就能播
+打开手机上的 **B 站、爱奇艺、腾讯视频、优酷、咪咕视频、夸克网盘**（或 VLC / BubbleUPnP 等），点播放页右上角的 **「TV 投屏」**，选中你的三星电视名字就行。加载快、快进不卡顿，剧集播完还能自动接下一集，全程无广告。
 
-### 2. 本地 HTTP 防盗链反向代理 (`/proxy`)
-- **分域名精准注入 Header**：为国内主流视频 CDN 自动补全 `Referer` 与 `User-Agent`，同时避免误伤海外通用 CDN（如普通 `akamaized.net` 节点）。
-- **重定向与拖拽保活**：手动处理 `301/302/307/308` 跨主机重定向并继承规则头，完整透传 `Range` 实现流畅拖拽进度。
-- **HLS 全链路重写**：支持解压 `gzip` / `deflate` 编码的 `.m3u8` 清单，并实时重写分片、初始化段与密钥 URI，流式转发不占内存。
+### 🖼️ 家人聚会，大屏看手机照片
+支持从安卓原生相册、网盘或常见投屏 App 直接把照片甩上电视。手机拍的竖屏照片会自动帮你转正、高清大图自动适配电视屏幕不闪退；想换个角度，拿电视遥控器按左/右键就能随时旋转 90°。
 
-### 3. 客厅 10-foot 体验与双语自适应
-- **极简客厅待机页**：首页仅聚焦展示大号 **电视设备名称**、在线徽章与一句清晰引导，把极客信息彻底收进二级面板，适合全家老少和访客使用。
-- **二级「设置与调试」浮层**：在待机页按遥控器 `OK / ▲ / 菜单` 呼出。左侧可遥控直控 **设备名称**（`◀ / ▶` 切换常用房间预设、`OK` 呼出三星原生软键盘自由输入）、**实时网速浮窗**、**客厅轻幽默文案**、**界面语言**；右侧收纳 `/cast` 二维码、局域网 IP、SSDP 状态与 `/logs` 地址。
-- **中英双语自适应**：TV 端自动读取三星系统语言（`SystemSettings.LocaleLanguage`），Web 端自动适配浏览器 `Accept-Language`，支持手动锁定并即时热刷新。
-- **开箱即用网页调试台**：手机/电脑访问 `http://<电视IP>:8088/cast` 即可远程播控、手动推链与改名；访问 `/logs` 查看深色实时日志，无需折腾 `sdb dlog`。
+### 🛋️ 像电视自带功能一样干净顺手
+- **极简客厅首页**：打开后屏幕中间只显示你的电视名字（比如 *客厅三星电视*）、在线状态和一句提示，没有任何复杂的网址或代码，客人来了看着也舒服。
+- **坐沙发上就能改设置**：在首页按遥控器 `OK`、`▲` 或 `菜单` 键就能打开设置：
+  - **改电视名字**：左右键一键切换 `客厅三星电视 / 卧室三星电视 / 书房三星电视`，也可以按 `OK` 弹出电视键盘自由取名；
+  - **实用小开关**：随时开关右上角 **实时下载网速**、切换 **轻松幽默 / 极简** 的加载提示语，以及切换 **简体中文 / English / 自动**。
+- **手机扫码当备用遥控器**：不想用遥控器打字时，用微信或浏览器扫一下设置里的二维码，就能直接用手机改名字、暂停快进，或者粘贴视频链接推送播放，不用装任何手机 App。
 
 ---
 
-## 安装指南
+## 三分钟安装
 
 > [!TIP]
-> **普通用户无需安装 Tizen Studio。** 直接使用开源工具 **Apps2Samsung**（支持 Windows / macOS / Linux / Android / iOS），即可自动完成三星电视 DUID 签名与 `sdb` 安装。
+> **不需要懂编程，也不用装复杂的官方开发软件。** 无论你是 Windows、Mac、安卓手机还是 iPhone，都可以用免费的 **Apps2Samsung** 工具一键装到三星电视上。
 
-### 方式一：Apps2Samsung 一键侧载（推荐）
-
-1. 前往 [**GitHub Releases**](https://github.com/crazynomad/zencast/releases) 下载最新的 `org.zencast.tv-*.tpk`。
-2. 在三星电视 **Apps** 界面用遥控器连续按 `1` `2` `3` `4` `5` 开启 **Developer Mode**，填入电脑或手机的局域网 IP 后**重启电视**。
-3. 打开 **Apps2Samsung**，连接电视并选择下载好的 `.tpk` 一键签名安装。
-4. 在电视打开 **Zencast** 待机页，手机连接同一 Wi-Fi 即可直接投屏。
-
-<details>
-<summary><b>方式二：Tizen Studio / <code>sdb</code> 命令行（开发者）</b></summary>
-
-1. 按上述步骤开启电视开发者模式并用 `sdb` 连接：
-   ```bash
-   sdb connect <电视IP>
-   ```
-2. 使用绑定了电视 DUID 的三星开发者证书对 `.tpk` 重新签名。
-3. 执行命令行安装：
-   ```bash
-   sdb install org.zencast.tv-*.tpk
-   ```
-
-</details>
+1. **下载安装包**：前往 [**GitHub Releases**](https://github.com/crazynomad/zencast/releases) 下载最新的 `.tpk` 文件。
+2. **开启电视开发者模式**：
+   - 在三星电视进入 **Apps（应用）** 界面。
+   - 用遥控器连续按 **`1` `2` `3` `4` `5`**。
+   - 把 **Developer Mode（开发者模式）** 设为 **开启**，输入你电脑或手机的局域网 IP 地址，然后 **重启电视**（长按电源键或拔插电源）。
+3. **一键安装到电视**：
+   - 打开 **Apps2Samsung**，连接电视并选择刚下载的 `.tpk` 文件点击安装（工具会自动帮你完成签名和推送）。
+   - 在电视打开 **Zencast**，手机连上同一个 Wi-Fi 就能直接投屏了。
 
 ---
 
-## 遥控器快捷键
+## 遥控器按键
 
-| 界面 / 状态 | 按键 | 功能说明 |
+| 当前画面 | 按键 | 作用 |
 | :--- | :--- | :--- |
-| **极简待机页** | `OK` / `▲` / `菜单` | 打开「设置与调试」二级浮层 |
+| **极简待机页** | `OK` / `▲` / `菜单` | 打开设置与扫码控制台 |
 | | `返回` | 退出 Zencast |
 | **设置与调试浮层** | `▲` / `▼` | 上下选择设置项 |
-| | `◀` / `▶` | 切换房间预设名称、开关或界面语言 |
-| | `OK` | 选中设备名称时呼出系统软键盘自由输入；其余项直接切换 |
-| | `返回` / `菜单` | 关闭设置浮层（输入态下按 `返回` 取消输入） |
-| **视频播放中** | `OK` / `播放-暂停` | 播放 / 暂停 |
-| | `◀` / `▶` | 快退 / 快进 10 秒（带防抖预览） |
-| | `▲` / `▼` | 唤出底部播控进度条 |
-| | `Info` / `0` | 开关右上角实时网速浮窗 |
+| | `◀` / `▶` | 切换房间名字预设、开关选项或中英文 |
+| | `OK` | 在设备名称上弹出电视键盘打字改名；其余项直接切换 |
+| | `返回` / `菜单` | 关闭设置面板（打字时按 `返回` 取消输入） |
+| **看视频时** | `OK` / `播放-暂停` | 播放 / 暂停 |
+| | `◀` / `▶` | 快退 / 快进 10 秒 |
+| | `▲` / `▼` | 呼出底部进度条与剧集标题 |
+| | `Info` / `0` | 显示 / 隐藏右上角实时网速 |
 | | `返回` | 停止播放并回到待机页 |
-| **照片相框中** | `◀` / `▶` | 逆时针 / 顺时针旋转 90° |
+| **看照片时** | `◀` / `▶` | 左转 / 右转 90° |
 | | `OK` / `▲` / `▼` | 显示 / 隐藏底部照片信息条 |
-| | `返回` | 退出相框并回到待机页 |
+| | `返回` | 退出看图回到待机页 |
 
 ---
 
-## 架构与数据流
+## 隐私与权限
+
+Zencast **完全在你的家庭局域网内本地运行**，没有任何广告、不要求注册账号，也不会向外界上传任何观看记录或设备信息。软件仅申请运行必需的 3 项最小系统权限：
+
+| 权限名称 | 实际用途 |
+| :--- | :--- |
+| 网络访问 (`privilege/internet`) | 让同 Wi-Fi 的手机能搜到电视，并拉取你投屏的视频和照片内容。 |
+| 读取网络信息 (`privilege/network.get`) | 获取电视当前的局域网 IP，用于手机发现与生成扫码控制地址。 |
+| 保持屏幕常亮 (`privilege/display`) | 看视频或看照片时防止电视自动息屏进入屏保。 |
+
+---
+
+## 开发者专区
+
+<details>
+<summary><b>技术架构、<code>sdb</code> 命令行安装、本机无电视联调与工程文档</b></summary>
+
+### 架构与数据流
 
 ```mermaid
 flowchart LR
@@ -120,68 +119,40 @@ flowchart LR
     Phone -.->|"扫码 / 网页直连"| WebUI["/cast 与 /logs"]
     HTTP -->|"视频 / 图片 URL"| Backend["TizenPlayerBackend"]
     Backend -->|"代理拉流 / 类型探测"| Proxy["MediaProxyHandler (/proxy)"]
-    Proxy -->|"Referer/UA + 302 + M3U8"| Upstream["上游视频 CDN / 媒体源"]
-    Backend -->|"视频硬解"| Video["Tizen.Multimedia.Player"]
+    Proxy -->|"Referer/UA + 302 + M3U8/Gzip"| Upstream["上游视频 CDN / 媒体源"]
+    Backend -->|"硬解播放"| Video["Tizen.Multimedia.Player"]
     Backend -->|"EXIF 转正 + 降采样"| Photo["PhotoOverlayView"]
 ```
 
-<details>
-<summary><b>项目目录结构</b></summary>
+- **`Zencast.Core`**：零第三方依赖纯 .NET 核心库（`netstandard2.0` + `net8.0`），实现 SSDP 组播（`SO_REUSEADDR` + `SO_REUSEPORT`）、畸形 XML / `chunked` 容错 SOAP 解析、`MediaProxyHandler`（分 CDN `Referer` / `UA` 注入、跨主机 `302` 重定向保头、`gzip`/`deflate` `.m3u8` 解压与分片重写、`Range` 透传）、图片尺寸及 JPEG EXIF Orientation 零依赖解析、以及中英双语文案。
+- **`Zencast.TizenApp`**：基于 `Tizen.NET.Sdk/1.2.1` 编译为 `tizen50`（API 5）通用 `.tpk`，前向兼容 2019 年起的三星 Tizen 5.0–9.0+ 智能电视。
 
-```text
-zencast/
-├── src/
-│   ├── Zencast.Core/          # 零第三方依赖核心库（netstandard2.0 + net8.0）
-│   ├── Zencast.DesktopHost/   # Mac/Win/Linux 本机联调宿主（none/mpv/vlc/iina）
-│   └── Zencast.TizenApp/      # 三星 Tizen .NET NUI 界面 + 硬解与相框渲染
-├── tests/
-│   └── Zencast.Core.Tests/    # xUnit 单元测试与 HTTP/SOAP 集成测试
-├── docs/
-│   ├── architecture.md        # 架构设计与防盗链代理说明
-│   ├── research.md            # 竞品调研与 Tizen 5.0–9.0 兼容矩阵
-│   └── roadmap.md             # 产品规划与里程碑记录
-└── .github/workflows/build.yml
+### `sdb` 命令行安装
+
+1. 开启电视开发者模式并执行 `sdb connect <电视IP>`。
+2. 使用绑定电视 DUID 的三星开发者证书重签 `org.zencast.tv-*.tpk`。
+3. 执行 `sdb install org.zencast.tv-*.tpk`。
+
+### 无电视本机联调（`DesktopHost`）
+
+在 Mac / Windows / Linux 上直接联调协议与 `/cast`、`/logs` 网页（需安装 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)）：
+
+```bash
+dotnet run --project src/Zencast.DesktopHost -- --name "Zencast Mac" --port 8088 --player mpv
+dotnet test Zencast.sln -c Release
 ```
+
+可选参数：`--name`、`--port`、`--ip`、`--lang <auto|zh-CN|en>`、`--player <none|mpv|vlc|iina>`。
+
+### 延伸文档
+- [架构设计与防盗链说明](docs/architecture.md)
+- [Tizen 5.0–9.0 兼容矩阵与国内 App 调研](docs/research.md)
+- [产品规划与路线图](docs/roadmap.md)
 
 </details>
 
 ---
 
-## 权限与隐私说明
-
-Zencast 遵循 MIT 协议完全开源，**无任何广告、无统计上报、无后台外连**，仅在 [`tizen-manifest.xml`](src/Zencast.TizenApp/tizen-manifest.xml) 中申请运行必需的 3 项最小权限：
-
-| 权限 | 用途 |
-| :--- | :--- |
-| `http://tizen.org/privilege/internet` | 运行本地 DLNA HTTP/SOAP 服务、SSDP UDP 组播发现与本地流媒体代理 |
-| `http://tizen.org/privilege/network.get` | 获取电视局域网 IPv4 地址用于 SSDP 广播与控制台二维码生成 |
-| `http://tizen.org/privilege/display` | 视频或照片投屏展示期间保持屏幕常亮（`PowerLock.DisplayNormal`） |
-
----
-
-## 开发者联调
-
-无需三星电视或 Tizen 模拟器，可在 macOS / Windows / Linux 本机直接联调协议、代理与网页控制台：
-
-1. 安装 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)（Apple Silicon Mac 请选择 `macOS Arm64`）。
-2. 启动桌面宿主：
-   ```bash
-   dotnet run --project src/Zencast.DesktopHost -- --name "Zencast Mac" --port 8088 --player mpv
-   ```
-   - `--name <名称>`：投屏列表显示名称（默认 `Zencast Mac`）
-   - `--port <端口>`：HTTP/SOAP/代理端口（默认 `8088`）
-   - `--ip <局域网IP>`：手动指定对外广播的局域网 IP
-   - `--lang <auto|zh-CN|en>`：指定宿主机日志/默认语言（默认 `auto`）
-   - `--player <none|mpv|vlc|iina>`：`none` 仅模拟播放与输出日志，`mpv` / `vlc` / `iina` 拉起本地播放器播放代理流
-3. 运行全量单元测试与集成测试：
-   ```bash
-   dotnet test Zencast.sln -c Release
-   ```
-
-**延伸阅读**：[架构设计](docs/architecture.md) · [技术与生态调研](docs/research.md) · [产品规划 Roadmap](docs/roadmap.md)
-
----
-
 <div align="center">
-本项目基于 <a href="LICENSE">MIT 协议</a> 开源。
+为更干净的客厅体验而作 · 基于 <a href="LICENSE">MIT 协议</a> 开源。
 </div>
