@@ -26,18 +26,21 @@ internal sealed class Program : NUIApplication
     private TizenPlayerBackend? _player;
     private ZencastReceiver? _receiver;
     private StandbyView? _standbyView;
+    private PhotoOverlayView? _photoView;
     private PlayerOsdView? _osdView;
     private BufferingOverlayView? _bufferingView;
     private SpeedBadgeView? _speedBadge;
 
     private System.Threading.Timer? _osdAutoHideTimer;
     private System.Threading.Timer? _osdRefreshTimer;
+    private System.Threading.Timer? _photoInfoAutoHideTimer;
     private System.Threading.Timer? _seekDebounceTimer;
     private System.Threading.Timer? _shimmerTimer;
     private System.Threading.Timer? _loadingCopyTimer;
     private System.Threading.Timer? _speedBadgeTimer;
 
     private bool _isVideoActive;
+    private bool _isPhotoActive;
     private bool _showNetworkSpeed = true;
     private bool _humorousBuffering = true;
     private string _languagePreference = LanguageHelper.AutoCode;
@@ -79,11 +82,13 @@ internal sealed class Program : NUIApplication
         var activeLang = ResolveActiveLanguage();
 
         _standbyView = new StandbyView(window.Size, initialName, activeLang);
+        _photoView = new PhotoOverlayView(window.Size, activeLang);
         _osdView = new PlayerOsdView(window.Size, activeLang);
         _bufferingView = new BufferingOverlayView(window.Size, activeLang);
         _speedBadge = new SpeedBadgeView(window.Size);
 
         window.Add(_standbyView.Root);
+        window.Add(_photoView.Root);
         window.Add(_osdView.Root);
         window.Add(_bufferingView.Root);
         window.Add(_speedBadge.Root);
@@ -97,7 +102,9 @@ internal sealed class Program : NUIApplication
             OnPlaybackStateChanged,
             OnLoadingChanged,
             OnBufferingProgressChanged,
-            ResolveActiveLanguage);
+            OnPhotoChanged,
+            ResolveActiveLanguage,
+            GetCacheDirectory);
 
         var options = new CastOptions
         {
@@ -154,6 +161,7 @@ internal sealed class Program : NUIApplication
     {
         var activeLang = ResolveActiveLanguage();
         _standbyView?.ApplyLanguage(activeLang);
+        _photoView?.ApplyLanguage(activeLang);
         _osdView?.ApplyLanguage(activeLang);
         _bufferingView?.ApplyLanguage(activeLang);
 
@@ -295,18 +303,19 @@ internal sealed class Program : NUIApplication
         }
     }
 
+    private string GetCacheDirectory()
+    {
+        var cacheDir = Application.Current?.DirectoryInfo?.Cache;
+        return string.IsNullOrEmpty(cacheDir) ? System.IO.Path.GetTempPath() : cacheDir!;
+    }
+
     private string? GenerateQrCodeFile(string url)
     {
         try
         {
-            var cacheDir = Application.Current?.DirectoryInfo?.Cache;
-            if (string.IsNullOrEmpty(cacheDir))
-            {
-                cacheDir = System.IO.Path.GetTempPath();
-            }
-
-            Directory.CreateDirectory(cacheDir!);
-            var path = System.IO.Path.Combine(cacheDir!, "cast-qr.png");
+            var cacheDir = GetCacheDirectory();
+            Directory.CreateDirectory(cacheDir);
+            var path = System.IO.Path.Combine(cacheDir, "cast-qr.png");
             var pngBytes = SimpleQrCode.EncodeToPng(url, 10, 4);
             File.WriteAllBytes(path, pngBytes);
             return path;
@@ -321,6 +330,48 @@ internal sealed class Program : NUIApplication
     private void OnWindowKeyEvent(object? sender, Window.KeyEventArgs e)
     {
         if (e.Key.State != Key.StateType.Down || _player is null) return;
+
+        if (_isPhotoActive)
+        {
+            switch (e.Key.KeyPressedName)
+            {
+                case "Left":
+                    _photoView?.RotateBy(-90);
+                    SchedulePhotoInfoAutoHide();
+                    break;
+
+                case "Right":
+                    _photoView?.RotateBy(90);
+                    SchedulePhotoInfoAutoHide();
+                    break;
+
+                case "Return":
+                case "Enter":
+                case "Up":
+                case "Down":
+                    _photoView?.ToggleInfoBar();
+                    if (_photoView is { IsInfoVisible: true })
+                    {
+                        SchedulePhotoInfoAutoHide();
+                    }
+                    else
+                    {
+                        _photoInfoAutoHideTimer?.Dispose();
+                        _photoInfoAutoHideTimer = null;
+                    }
+                    break;
+
+                case "XF86Back":
+                case "Escape":
+                case "XF86AudioStop":
+                case "XF86Stop":
+                    _photoInfoAutoHideTimer?.Dispose();
+                    _photoInfoAutoHideTimer = null;
+                    _ = _player.StopAsync(CancellationToken.None);
+                    break;
+            }
+            return;
+        }
 
         switch (e.Key.KeyPressedName)
         {
@@ -505,6 +556,43 @@ internal sealed class Program : NUIApplication
         });
     }
 
+    private void OnPhotoChanged(string? filePath, string? title, ImageInspectionResult inspection)
+    {
+        PostToUi(() =>
+        {
+            if (string.IsNullOrEmpty(filePath))
+            {
+                _isPhotoActive = false;
+                _photoInfoAutoHideTimer?.Dispose();
+                _photoInfoAutoHideTimer = null;
+                _photoView?.Hide();
+                if (!_isVideoActive)
+                {
+                    _standbyView?.Show();
+                }
+                return;
+            }
+
+            _isPhotoActive = true;
+            _isVideoActive = false;
+            HideOsd();
+            SyncSpeedBadgeState();
+            _bufferingView?.HideAll();
+            _standbyView?.Hide();
+            _photoView?.ShowPhoto(filePath!, title ?? string.Empty, inspection);
+            SchedulePhotoInfoAutoHide();
+        });
+    }
+
+    private void SchedulePhotoInfoAutoHide()
+    {
+        _photoInfoAutoHideTimer?.Dispose();
+        _photoInfoAutoHideTimer = new System.Threading.Timer(_ =>
+        {
+            PostToUi(() => _photoView?.HideInfoBar());
+        }, null, 3500, Timeout.Infinite);
+    }
+
     private void OnVideoActiveChanged(bool active)
     {
         PostToUi(() =>
@@ -512,6 +600,11 @@ internal sealed class Program : NUIApplication
             _isVideoActive = active;
             if (active)
             {
+                _isPhotoActive = false;
+                _photoInfoAutoHideTimer?.Dispose();
+                _photoInfoAutoHideTimer = null;
+                _photoView?.Hide();
+
                 _isLoading = false;
                 _rebufferingStartedUtc = null;
                 _lastRebufferPercent = 100;
@@ -533,7 +626,10 @@ internal sealed class Program : NUIApplication
                     StopLoadingTimers();
                     _bufferingView?.HideAll();
                 }
-                _standbyView?.Show();
+                if (!_isPhotoActive)
+                {
+                    _standbyView?.Show();
+                }
             }
         });
     }
@@ -771,6 +867,8 @@ internal sealed class Program : NUIApplication
         }
 
         HideOsd();
+        _photoInfoAutoHideTimer?.Dispose();
+        _photoInfoAutoHideTimer = null;
         StopLoadingTimers();
         _speedBadgeTimer?.Dispose();
         _speedBadgeTimer = null;

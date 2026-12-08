@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Tizen.Multimedia;
@@ -12,10 +14,12 @@ using Zencast.Core.Player;
 namespace Zencast.TizenApp;
 
 /// <summary>
-/// Hardware-accelerated Tizen.Multimedia.Player backend bound to the NUI Window display surface.
+/// Hardware-accelerated Tizen.Multimedia.Player backend + DLNA photo fetcher/inspector bound to NUI Window.
 /// </summary>
 public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 {
+    private const int MaxPhotoBytes = 25 * 1024 * 1024;
+
     private readonly Window _window;
     private readonly SynchronizationContext? _uiContext;
     private readonly CastLogStore _logs;
@@ -24,9 +28,12 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private readonly Action<PlaybackTransportState, string?>? _onPlaybackStateChanged;
     private readonly Action<bool, string?, string?>? _onLoadingChanged;
     private readonly Action<int>? _onBufferingProgressChanged;
+    private readonly Action<string?, string?, ImageInspectionResult>? _onPhotoChanged;
     private readonly Func<AppLanguage>? _getLanguage;
+    private readonly Func<string>? _getCacheDir;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _controlLock = new(1, 1);
+    private readonly HttpClient _photoHttpClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     private Player? _player;
     private PlaybackTransportState _state = PlaybackTransportState.NoMediaPresent;
@@ -36,6 +43,11 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private bool _muted;
     private string? _lastError;
     private bool _displayLocked;
+
+    private bool _isPhotoMode;
+    private CancellationTokenSource? _photoCts;
+    private string? _lastCachedPhotoPath;
+    private int _photoSeq;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -50,7 +62,9 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         Action<PlaybackTransportState, string?>? onPlaybackStateChanged = null,
         Action<bool, string?, string?>? onLoadingChanged = null,
         Action<int>? onBufferingProgressChanged = null,
-        Func<AppLanguage>? getLanguage = null)
+        Action<string?, string?, ImageInspectionResult>? onPhotoChanged = null,
+        Func<AppLanguage>? getLanguage = null,
+        Func<string>? getCacheDir = null)
     {
         _window = window;
         _uiContext = uiContext;
@@ -60,11 +74,45 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         _onPlaybackStateChanged = onPlaybackStateChanged;
         _onLoadingChanged = onLoadingChanged;
         _onBufferingProgressChanged = onBufferingProgressChanged;
+        _onPhotoChanged = onPhotoChanged;
         _getLanguage = getLanguage;
+        _getCacheDir = getCacheDir;
     }
 
     public async Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
     {
+        CancellationTokenSource? nextPhotoCts = null;
+        CancellationTokenSource? prevPhotoCts;
+        lock (_lock)
+        {
+            prevPhotoCts = _photoCts;
+            _photoCts = null;
+        }
+        if (prevPhotoCts is not null)
+        {
+            try { prevPhotoCts.Cancel(); } catch { }
+            prevPhotoCts.Dispose();
+        }
+
+        var isImage = MediaImageInspector.IsLikelyImage(metadataXml, originalUrl);
+        string? probedContentType = null;
+        if (!isImage && MediaImageInspector.NeedsContentTypeProbe(metadataXml, originalUrl))
+        {
+            probedContentType = await ProbeContentTypeAsync(playbackUrl, ct);
+            isImage = MediaImageInspector.IsImageContentType(probedContentType);
+        }
+
+        if (isImage)
+        {
+            nextPhotoCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (_lock)
+            {
+                _photoCts = nextPhotoCts;
+            }
+            await LoadPhotoAsync(playbackUrl, originalUrl, metadataXml, probedContentType, nextPhotoCts.Token);
+            return;
+        }
+
         await _controlLock.WaitAsync(ct);
         try
         {
@@ -72,6 +120,13 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             var title = SoapParser.ExtractMediaTitle(metadataXml, originalUrl, lang);
             var prepMsg = ZencastStrings.StatusPreparingTitle(lang, title);
             _logs.Info("TizenPlayer", $"Loading '{title}' via local proxy: {originalUrl}");
+
+            var wasPhoto = ClearPhotoModeState();
+            if (wasPhoto)
+            {
+                NotifyPhoto(null, null, default);
+            }
+
             TryKeepScreenOn(false);
             NotifyVideoActive(false);
             NotifyLoading(true, title, originalUrl);
@@ -140,11 +195,179 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         }
     }
 
+    private async Task LoadPhotoAsync(
+        string playbackUrl,
+        string originalUrl,
+        string? metadataXml,
+        string? probedContentType,
+        CancellationToken ct)
+    {
+        await _controlLock.WaitAsync(ct);
+        try
+        {
+            var lang = CurrentLanguage;
+            var title = SoapParser.ExtractMediaTitle(metadataXml, originalUrl, lang);
+            var loadingMsg = ZencastStrings.PhotoLoadingStatus(lang, title);
+            _logs.Info("TizenPhoto", $"Loading image '{title}': {originalUrl}");
+
+            // Stop any active video cleanly before presenting photo
+            await RunOnUiThreadAsync(() =>
+            {
+                if (_player is not null &&
+                    (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
+                {
+                    _player.Stop();
+                    _player.Unprepare();
+                }
+                return Task.CompletedTask;
+            });
+
+            lock (_lock)
+            {
+                _currentUri = originalUrl;
+                _metadata = metadataXml;
+                _lastError = null;
+                _state = PlaybackTransportState.Transitioning;
+            }
+
+            NotifyVideoActive(false);
+            NotifyLoading(true, title, originalUrl);
+            NotifyStatus(loadingMsg, isError: false);
+
+            try
+            {
+                using var resp = await _photoHttpClient.GetAsync(playbackUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp.EnsureSuccessStatusCode();
+
+                var respContentType = resp.Content.Headers.ContentType?.MediaType ?? probedContentType;
+                if (resp.Content.Headers.ContentLength is > MaxPhotoBytes)
+                {
+                    throw new InvalidOperationException(ZencastStrings.PhotoTooLargeError(lang));
+                }
+
+                using var stream = await resp.Content.ReadAsStreamAsync();
+                using var ms = new MemoryStream();
+                var buffer = new byte[64 * 1024];
+                while (true)
+                {
+                    var read = await stream.ReadAsync(buffer, 0, buffer.Length, ct);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    if (ms.Length + read > MaxPhotoBytes)
+                    {
+                        throw new InvalidOperationException(ZencastStrings.PhotoTooLargeError(lang));
+                    }
+
+                    ms.Write(buffer, 0, read);
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                var imageBytes = ms.ToArray();
+                var inspection = MediaImageInspector.InspectImageBytes(imageBytes);
+                var ext = MediaImageInspector.GuessFileExtension(respContentType, originalUrl);
+
+                var cacheDir = _getCacheDir?.Invoke();
+                if (string.IsNullOrWhiteSpace(cacheDir))
+                {
+                    cacheDir = System.IO.Path.GetTempPath();
+                }
+                Directory.CreateDirectory(cacheDir!);
+
+                var seq = Interlocked.Increment(ref _photoSeq);
+                var filePath = System.IO.Path.Combine(cacheDir!, $"zencast-photo-{seq}{ext}");
+                File.WriteAllBytes(filePath, imageBytes);
+
+                string? previousFile;
+                lock (_lock)
+                {
+                    previousFile = _lastCachedPhotoPath;
+                    _lastCachedPhotoPath = filePath;
+                    _isPhotoMode = true;
+                    _state = PlaybackTransportState.Playing;
+                }
+
+                _logs.Info(
+                    "TizenPhoto",
+                    $"Displayed {inspection.Format} {inspection.Width}x{inspection.Height} (exif={inspection.ExifRotationDegrees}deg, {imageBytes.Length} bytes)");
+
+                TryKeepScreenOn(true);
+                NotifyLoading(false, null, null);
+                NotifyPhoto(filePath, title, inspection);
+                NotifyStatus(ZencastStrings.PhotoShowingStatus(lang, title), isError: false);
+                NotifyState(PlaybackTransportState.Playing, ZencastStrings.PhotoShowingStatus(lang, title));
+
+                if (!string.IsNullOrEmpty(previousFile) && !string.Equals(previousFile, filePath, StringComparison.Ordinal))
+                {
+                    TryDeleteFile(previousFile);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                _logs.Info("TizenPhoto", $"Superseded photo load: {originalUrl}");
+            }
+            catch (Exception ex)
+            {
+                var errLang = CurrentLanguage;
+                lock (_lock)
+                {
+                    _lastError = ex.Message;
+                    _state = PlaybackTransportState.Stopped;
+                }
+
+                _logs.Error("TizenPhoto", $"Photo load failed: {ex.Message}");
+                NotifyLoading(false, null, null);
+                NotifyStatus(ZencastStrings.PhotoFailedStatus(errLang, ex.Message), isError: true);
+                NotifyState(PlaybackTransportState.Stopped, ex.Message);
+            }
+        }
+        finally
+        {
+            _controlLock.Release();
+        }
+    }
+
+    private async Task<string?> ProbeContentTypeAsync(string playbackUrl, CancellationToken ct)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(2));
+            using var req = new HttpRequestMessage(HttpMethod.Head, playbackUrl);
+            using var resp = await _photoHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, probeCts.Token);
+            return resp.Content.Headers.ContentType?.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task PlayAsync(CancellationToken ct)
     {
         await _controlLock.WaitAsync(ct);
         try
         {
+            bool photoMode;
+            lock (_lock)
+            {
+                photoMode = _isPhotoMode;
+            }
+
+            if (photoMode)
+            {
+                lock (_lock)
+                {
+                    _state = PlaybackTransportState.Playing;
+                }
+                var playingText = ZencastStrings.StatusPlaying(CurrentLanguage);
+                NotifyState(PlaybackTransportState.Playing, playingText);
+                return;
+            }
+
             await RunOnUiThreadAsync(() =>
             {
                 if (_player is null) return Task.CompletedTask;
@@ -180,6 +403,22 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         await _controlLock.WaitAsync(ct);
         try
         {
+            bool photoMode;
+            lock (_lock)
+            {
+                photoMode = _isPhotoMode;
+            }
+
+            if (photoMode)
+            {
+                lock (_lock)
+                {
+                    _state = PlaybackTransportState.PausedPlayback;
+                }
+                NotifyState(PlaybackTransportState.PausedPlayback, ZencastStrings.StatusPaused(CurrentLanguage));
+                return;
+            }
+
             await RunOnUiThreadAsync(() =>
             {
                 if (_player is not null && _player.State == PlayerState.Playing)
@@ -207,9 +446,27 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     public async Task StopAsync(CancellationToken ct)
     {
+        CancellationTokenSource? ctsToCancel;
+        lock (_lock)
+        {
+            ctsToCancel = _photoCts;
+            _photoCts = null;
+        }
+        if (ctsToCancel is not null)
+        {
+            try { ctsToCancel.Cancel(); } catch { }
+            ctsToCancel.Dispose();
+        }
+
         await _controlLock.WaitAsync(ct);
         try
         {
+            var wasPhoto = ClearPhotoModeState();
+            if (wasPhoto)
+            {
+                NotifyPhoto(null, null, default);
+            }
+
             await RunOnUiThreadAsync(() =>
             {
                 if (_player is not null &&
@@ -258,6 +515,16 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         await _controlLock.WaitAsync(ct);
         try
         {
+            bool photoMode;
+            lock (_lock)
+            {
+                photoMode = _isPhotoMode;
+            }
+            if (photoMode)
+            {
+                return;
+            }
+
             await RunOnUiThreadAsync(async () =>
             {
                 if (_player is null) return;
@@ -321,7 +588,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             var duration = TimeSpan.Zero;
             var position = TimeSpan.Zero;
 
-            if (_player is not null &&
+            if (!_isPhotoMode &&
+                _player is not null &&
                 (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
             {
                 try
@@ -344,6 +612,38 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 _volume,
                 _muted,
                 _lastError);
+        }
+    }
+
+    private bool ClearPhotoModeState()
+    {
+        bool wasPhoto;
+        string? cachedPath;
+        lock (_lock)
+        {
+            wasPhoto = _isPhotoMode;
+            _isPhotoMode = false;
+            cachedPath = _lastCachedPhotoPath;
+            _lastCachedPhotoPath = null;
+        }
+
+        TryDeleteFile(cachedPath);
+        return wasPhoto;
+    }
+
+    private static void TryDeleteFile(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Ignore temp cleanup errors
         }
     }
 
@@ -456,10 +756,23 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private void NotifyVideoActive(bool active) => _onVideoActiveChanged?.Invoke(active);
     private void NotifyState(PlaybackTransportState state, string? message) => _onPlaybackStateChanged?.Invoke(state, message);
     private void NotifyLoading(bool isLoading, string? title, string? originalUrl) => _onLoadingChanged?.Invoke(isLoading, title, originalUrl);
+    private void NotifyPhoto(string? filePath, string? title, ImageInspectionResult inspection) => _onPhotoChanged?.Invoke(filePath, title, inspection);
 
     public void Dispose()
     {
         TryKeepScreenOn(false);
+        ClearPhotoModeState();
+        try
+        {
+            _photoCts?.Cancel();
+            _photoCts?.Dispose();
+            _photoHttpClient.Dispose();
+        }
+        catch
+        {
+            // Ignore cleanup errors
+        }
+
         try
         {
             _player?.Stop();

@@ -15,7 +15,7 @@ public static class CdnHeaderRules
 
     private static readonly Rule[] Rules =
     {
-        new(new[] { "bilivideo.com", "bilivideo.cn", "bilivideo.net", "bilibili.com", "hdslb.com", "akamaized.net" },
+        new(new[] { "bilivideo.com", "bilivideo.cn", "bilivideo.net", "bilibili.com", "hdslb.com" },
             "https://www.bilibili.com/",
             DefaultDesktopUserAgent),
         new(new[] { "iqiyi.com", "qiyi.com", "71.am", "qy.net" },
@@ -41,6 +41,20 @@ public static class CdnHeaderRules
     public static bool TryGetMatchedRuleHeaders(Uri uri, out Dictionary<string, string> headers)
     {
         var host = uri.Host.ToLowerInvariant();
+
+        // Only Bilibili's Akamai nodes (upos-*.akamaized.net / bili*.akamaized.net) should receive Bilibili Referer,
+        // avoiding injecting Bilibili headers into unrelated international Akamai streams.
+        if (host.EndsWith(".akamaized.net", StringComparison.Ordinal) &&
+            (host.StartsWith("upos-", StringComparison.Ordinal) || host.StartsWith("bili", StringComparison.Ordinal)))
+        {
+            headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["User-Agent"] = DefaultDesktopUserAgent,
+                ["Referer"] = "https://www.bilibili.com/"
+            };
+            return true;
+        }
+
         foreach (var rule in Rules)
         {
             if (rule.HostSuffixes.Any(suffix => host == suffix || host.EndsWith("." + suffix, StringComparison.Ordinal)))

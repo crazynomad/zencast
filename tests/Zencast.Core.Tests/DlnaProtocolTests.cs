@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -756,6 +757,185 @@ https://cdn.example.com/seg2.ts?a=1&b=2
 
         var htmlOverride = await http.GetStringAsync("/cast?lang=zh-CN");
         Assert.Contains("电视控制台", htmlOverride);
+    }
+
+    [Fact]
+    public void CdnHeaderRules_RestrictsAkamaizedToBilibiliSubdomains()
+    {
+        var biliAkamai = CdnHeaderRules.GetHeadersForUrl(new Uri("https://upos-hz-mirrorakam.akamaized.net/upgcxcode/test.mp4"));
+        Assert.Equal("https://www.bilibili.com/", biliAkamai["Referer"]);
+
+        var intlAkamai = CdnHeaderRules.GetHeadersForUrl(new Uri("https://live-edge.akamaized.net/hls/live/playlist.m3u8"));
+        Assert.False(intlAkamai.ContainsKey("Referer"));
+    }
+
+    [Fact]
+    public async Task MediaProxyHandler_DecompressesGzipM3u8AndRewritesSegments()
+    {
+        const string rawM3u8 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg01.ts?token=abc\n#EXT-X-ENDLIST\n";
+        byte[] gzipped;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                var bytes = Encoding.UTF8.GetBytes(rawM3u8);
+                gz.Write(bytes, 0, bytes.Length);
+            }
+            gzipped = ms.ToArray();
+        }
+
+        var stub = new StubHttpMessageHandler(_ =>
+        {
+            var content = new ByteArrayContent(gzipped);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/vnd.apple.mpegurl");
+            content.Headers.ContentEncoding.Add("gzip");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs, stub);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+        var respText = await http.GetStringAsync(MediaProxyHandler.BuildProxyPath("https://cdn.example.com/live/master.m3u8"));
+
+        Assert.StartsWith("#EXTM3U", respText);
+        Assert.Contains(Uri.EscapeDataString("https://cdn.example.com/live/seg01.ts?token=abc"), respText);
+    }
+
+    [Fact]
+    public async Task DlnaHttpServer_ConnectionManagerAdvertisesImageProtocols()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var proxy = new MediaProxyHandler(logs);
+        await using var server = new DlnaHttpServer(options, "127.0.0.1", backend, proxy, logs);
+        await server.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+        const string soap = """
+<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:GetProtocolInfo xmlns:u="urn:schemas-upnp-org:service:ConnectionManager:1" />
+  </s:Body>
+</s:Envelope>
+""";
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/upnp/control/ConnectionManager")
+        {
+            Content = new StringContent(soap, Encoding.UTF8, "text/xml")
+        };
+        req.Headers.Add("SOAPACTION", "\"urn:schemas-upnp-org:service:ConnectionManager:1#GetProtocolInfo\"");
+        var xml = await (await http.SendAsync(req)).Content.ReadAsStringAsync();
+
+        Assert.Contains("image/jpeg", xml);
+        Assert.Contains("image/png", xml);
+        Assert.Contains("image/webp", xml);
+        Assert.Contains("image/gif", xml);
+        Assert.Contains("image/bmp", xml);
+    }
+
+    [Fact]
+    public void MediaImageInspector_DetectsImagesProbesAndParsesDimensionsAndExif()
+    {
+        Assert.True(MediaImageInspector.IsLikelyImage(null, "https://example.com/a/photo.JPG?w=1080"));
+        Assert.True(MediaImageInspector.IsLikelyImage(
+            "<DIDL-Lite><item><upnp:class>object.item.imageItem.photo</upnp:class></item></DIDL-Lite>",
+            "https://example.com/media/item?id=99"));
+        Assert.True(MediaImageInspector.IsLikelyImage(
+            "&lt;DIDL-Lite&gt;&lt;res protocolInfo=&quot;http-get:*:image/jpeg:*&quot;&gt;x&lt;/res&gt;&lt;/DIDL-Lite&gt;",
+            "https://example.com/blob"));
+        Assert.False(MediaImageInspector.IsLikelyImage(null, "https://example.com/movie.mp4"));
+
+        Assert.True(MediaImageInspector.NeedsContentTypeProbe(null, "https://192.168.1.20:8200/MediaItems/1234"));
+        Assert.False(MediaImageInspector.NeedsContentTypeProbe(null, "https://example.com/video.mp4"));
+        Assert.False(MediaImageInspector.NeedsContentTypeProbe(
+            "<DIDL-Lite><item><upnp:class>object.item.videoItem</upnp:class></item></DIDL-Lite>",
+            "https://example.com/stream?id=1"));
+
+        // Synthetic PNG (1280 x 720)
+        var png = new byte[24];
+        Array.Copy(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png, 8);
+        png[12] = (byte)'I'; png[13] = (byte)'H'; png[14] = (byte)'D'; png[15] = (byte)'R';
+        png[18] = 0x05; png[19] = 0x00; // 1280
+        png[22] = 0x02; png[23] = 0xD0; // 720
+        var pngInfo = MediaImageInspector.InspectImageBytes(png);
+        Assert.Equal("png", pngInfo.Format);
+        Assert.Equal(1280, pngInfo.Width);
+        Assert.Equal(720, pngInfo.Height);
+        Assert.Equal(0, pngInfo.ExifRotationDegrees);
+
+        // Synthetic GIF (800 x 600)
+        var gif = new byte[] { (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a', 0x20, 0x03, 0x58, 0x02 };
+        var gifInfo = MediaImageInspector.InspectImageBytes(gif);
+        Assert.Equal("gif", gifInfo.Format);
+        Assert.Equal(800, gifInfo.Width);
+        Assert.Equal(600, gifInfo.Height);
+
+        // Synthetic JPEG with Little-Endian EXIF Orientation=6 (90deg) + SOF0 (4032 x 3024)
+        var jpegLe = BuildSyntheticJpeg(4032, 3024, littleEndian: true, orientation: 6);
+        var infoLe = MediaImageInspector.InspectImageBytes(jpegLe);
+        Assert.Equal("jpeg", infoLe.Format);
+        Assert.Equal(4032, infoLe.Width);
+        Assert.Equal(3024, infoLe.Height);
+        Assert.Equal(90, infoLe.ExifRotationDegrees);
+
+        // Synthetic JPEG with Big-Endian EXIF Orientation=8 (270deg) + Orientation=3 (180deg)
+        var jpegBe8 = BuildSyntheticJpeg(3000, 2000, littleEndian: false, orientation: 8);
+        Assert.Equal(270, MediaImageInspector.InspectImageBytes(jpegBe8).ExifRotationDegrees);
+
+        var jpegBe3 = BuildSyntheticJpeg(3000, 2000, littleEndian: false, orientation: 3);
+        Assert.Equal(180, MediaImageInspector.InspectImageBytes(jpegBe3).ExifRotationDegrees);
+    }
+
+    [Fact]
+    public void MediaImageInspector_ComputeFittedBoxHandlesRotations()
+    {
+        // Landscape 4000x2000 at 0deg on 1920x1080 -> 1920x960
+        Assert.Equal((1920, 960), MediaImageInspector.ComputeFittedBox(4000, 2000, 0, 1920, 1080));
+        // Landscape 4032x3024 rotated 90deg becomes portrait 3:4 on screen (810x1080), so unrotated ImageView size is 1080x810
+        Assert.Equal((1080, 810), MediaImageInspector.ComputeFittedBox(4032, 3024, 90, 1920, 1080));
+        // Rotated 270deg matches 90deg visual aspect
+        Assert.Equal((1080, 810), MediaImageInspector.ComputeFittedBox(4032, 3024, 270, 1920, 1080));
+    }
+
+    private static byte[] BuildSyntheticJpeg(int width, int height, bool littleEndian, ushort orientation)
+    {
+        using var ms = new MemoryStream();
+        // SOI
+        ms.Write(new byte[] { 0xFF, 0xD8 });
+
+        // APP1 Exif payload (TIFF header 8 bytes + IFD count 2 bytes + 1 entry 12 bytes = 22 bytes; + "Exif\0\0" 6 bytes = 28 bytes; segment len = 30)
+        ms.Write(new byte[] { 0xFF, 0xE1, 0x00, 30 });
+        ms.Write(new byte[] { (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0x00, 0x00 });
+        if (littleEndian)
+        {
+            ms.Write(new byte[] { (byte)'I', (byte)'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00 });
+            ms.Write(new byte[] { 0x01, 0x00 }); // 1 entry
+            ms.Write(new byte[] { 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // tag 0x0112, SHORT, count=1
+            ms.Write(new byte[] { (byte)(orientation & 0xFF), (byte)(orientation >> 8), 0x00, 0x00 });
+        }
+        else
+        {
+            ms.Write(new byte[] { (byte)'M', (byte)'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08 });
+            ms.Write(new byte[] { 0x00, 0x01 }); // 1 entry
+            ms.Write(new byte[] { 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01 }); // tag 0x0112, SHORT, count=1
+            ms.Write(new byte[] { (byte)(orientation >> 8), (byte)(orientation & 0xFF), 0x00, 0x00 });
+        }
+
+        // SOF0 segment (len = 8 + 3*1 = 11, minimal 5+ bytes payload)
+        ms.Write(new byte[] { 0xFF, 0xC0, 0x00, 0x0B, 0x08 });
+        ms.Write(new byte[] { (byte)(height >> 8), (byte)(height & 0xFF) });
+        ms.Write(new byte[] { (byte)(width >> 8), (byte)(width & 0xFF) });
+        ms.Write(new byte[] { 0x01, 0x01, 0x11, 0x00 });
+
+        // EOI
+        ms.Write(new byte[] { 0xFF, 0xD9 });
+        return ms.ToArray();
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

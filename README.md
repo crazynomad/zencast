@@ -12,8 +12,11 @@ An open-source, ad-free **DLNA / UPnP MediaRenderer** for **Samsung Tizen OS Sma
   - SSDP multicast discovery on UDP `239.255.255.250:1900` (`SO_REUSEADDR` + `SO_REUSEPORT` fallback for coexistence with Samsung system services).
   - Works with BubbleUPnP, VLC, Web Video Caster, Bilibili, iQIYI, Tencent Video, Youku, Migu Video, Quark, and other standard DLNA senders.
   - Supports `SetNextAVTransportURI` for seamless multi-episode auto-advance.
+- **Standard DLNA Photo Casting & Living-Room Photo Frame**
+  - Advertises `image/jpeg`, `image/png`, `image/webp`, `image/gif`, and `image/bmp` in `ConnectionManager` for direct photo casting from mobile gallery/DLNA apps.
+  - Automatic JPEG EXIF orientation correction, downsampled decoding (OOM protection up to 25 MB), rapid-swipe cancellation, and TV remote `◀ / ▶` 90° rotation + `OK / ▲▼` info bar toggle.
 - **Built-in Local Anti-Hotlink & HLS Proxy (`/proxy`)**
-  - Automatically injects per-CDN `Referer` and `User-Agent` headers, preserves headers across `301/302/307/308` cross-host redirects, forwards `Range` requests for seeking, and rewrites `.m3u8` segment/key URIs on the fly with streaming zero-buffer forwarding.
+  - Automatically injects per-CDN `Referer` and `User-Agent` headers, preserves headers across `301/302/307/308` cross-host redirects, forwards `Range` requests for seeking, decompresses gzip/deflate `.m3u8` responses, and rewrites `.m3u8` segment/key URIs on the fly with streaming zero-buffer forwarding.
 - **Universal Compatibility Across Samsung TVs (Tizen 5.0 / API 5+)**
   - `Zencast.Core` targets `netstandard2.0` + `net8.0`; `Zencast.TizenApp` compiles to a universal `tizen50` (API 5) `.tpk` compatible with 2019+ Samsung Tizen 5.0–9.0+ TVs.
 - **Bilingual UI (English & Simplified Chinese)**

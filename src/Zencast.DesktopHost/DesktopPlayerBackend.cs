@@ -41,6 +41,7 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
 
     public Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
     {
+        bool isImage;
         lock (_lock)
         {
             KillProcessNoLock();
@@ -49,9 +50,10 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
             _metadata = metadataXml;
             _lastError = null;
             _state = PlaybackTransportState.Stopped;
+            isImage = MediaImageInspector.IsLikelyImage(metadataXml, originalUrl);
         }
 
-        _logs.Info("DesktopPlayer", $"Loaded ({_mode}): {originalUrl}");
+        _logs.Info("DesktopPlayer", $"Loaded ({_mode}{(isImage ? " / Image" : "")}): {originalUrl}");
         return Task.CompletedTask;
     }
 
@@ -153,9 +155,14 @@ public sealed class DesktopPlayerBackend : IMediaPlayerBackend, IDisposable
                 ? "/Applications/IINA.app/Contents/MacOS/iina-cli"
                 : "iina-cli";
 
+            var isImage = MediaImageInspector.IsLikelyImage(_metadata, _currentUri);
+            var mpvArgs = isImage
+                ? $"--force-window=yes --no-ytdl --keep-open=yes --image-display-duration=inf \"{playbackUrl}\""
+                : $"--force-window=yes --no-ytdl \"{playbackUrl}\"";
+
             var (fileName, args) = _mode switch
             {
-                DesktopPlayerMode.Mpv => ("mpv", $"--force-window=yes --no-ytdl \"{playbackUrl}\""),
+                DesktopPlayerMode.Mpv => ("mpv", mpvArgs),
                 DesktopPlayerMode.Vlc => ("vlc", $"\"{playbackUrl}\""),
                 DesktopPlayerMode.Iina => (iinaCli, $"--no-stdin --mpv-ytdl=no \"{playbackUrl}\""),
                 _ => (string.Empty, string.Empty)

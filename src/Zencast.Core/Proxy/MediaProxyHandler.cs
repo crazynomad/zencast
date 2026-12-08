@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -109,11 +110,7 @@ public sealed class MediaProxyHandler : IDisposable
                                  || M3u8Rewriter.IsM3u8ContentType(ctHeader));
                 if (isM3u8)
                 {
-#if NET8_0_OR_GREATER
-                    var rawText = await upstreamResp.Content.ReadAsStringAsync(ct);
-#else
-                    var rawText = await upstreamResp.Content.ReadAsStringAsync();
-#endif
+                    var rawText = await ReadTextWithDecompressionAsync(upstreamResp, ct);
                     var trimmedStart = rawText.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
                     byte[] bodyBytes;
                     string responseContentType;
@@ -278,6 +275,54 @@ public sealed class MediaProxyHandler : IDisposable
         }
 
         throw new InvalidOperationException("Exceeded maximum redirect hops.");
+    }
+
+    private static async Task<string> ReadTextWithDecompressionAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+#if NET8_0_OR_GREATER
+        using var rawStream = await resp.Content.ReadAsStreamAsync(ct);
+#else
+        using var rawStream = await resp.Content.ReadAsStreamAsync();
+#endif
+        var encodings = resp.Content.Headers.ContentEncoding;
+        var hasGzip = encodings.Any(e => string.Equals(e, "gzip", StringComparison.OrdinalIgnoreCase));
+        var hasDeflate = !hasGzip && encodings.Any(e => string.Equals(e, "deflate", StringComparison.OrdinalIgnoreCase));
+
+        Stream decodeStream = rawStream;
+        GZipStream? gzipStream = null;
+        DeflateStream? deflateStream = null;
+        try
+        {
+            if (hasGzip)
+            {
+                gzipStream = new GZipStream(rawStream, CompressionMode.Decompress, leaveOpen: true);
+                decodeStream = gzipStream;
+            }
+            else if (hasDeflate)
+            {
+                deflateStream = new DeflateStream(rawStream, CompressionMode.Decompress, leaveOpen: true);
+                decodeStream = deflateStream;
+            }
+
+            using var ms = new MemoryStream();
+            var buf = new byte[16 * 1024];
+            while (true)
+            {
+                var read = await decodeStream.ReadAsync(buf, 0, buf.Length, ct);
+                if (read <= 0)
+                {
+                    break;
+                }
+                ms.Write(buf, 0, read);
+            }
+
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+        finally
+        {
+            gzipStream?.Dispose();
+            deflateStream?.Dispose();
+        }
     }
 
     private static bool IsRedirectStatus(HttpStatusCode statusCode)

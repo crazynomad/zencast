@@ -12,8 +12,11 @@
   - UDP `239.255.255.250:1900` SSDP 组播发现（支持 `SO_REUSEADDR` 与 `SO_REUSEPORT` 端口复用，定时发送 `ssdp:alive` / `ssdp:byebye`）。
   - 兼容手机端 B 站、爱奇艺、腾讯视频、优酷、咪咕视频、夸克、网盘等中文 App 以及 BubbleUPnP / VLC / Web Video Caster 等通用 DLNA 发送端。
   - 支持 `SetNextAVTransportURI` 自动连播下一集。
+- **标准 DLNA 照片投屏与客厅相框**
+  - 在 `ConnectionManager` 声明 `image/jpeg` / `image/png` / `image/webp` / `image/gif` / `image/bmp`，支持安卓原生相册、网盘及 BubbleUPnP 等 App 直接推图。
+  - 内置零依赖 JPEG EXIF 方向自动转正、按电视分辨率降采样防 OOM 保护（25 MB 上限）、连续划图防竞态取消，支持遥控器 `◀ / ▶` 90° 旋转与 `OK / ▲▼` 信息条开关。
 - **内置本地 HTTP 防盗链反向代理 (`/proxy`)**
-  - 针对国内视频 CDN（`bilivideo.com` / `iqiyi.com` / `youku.com` / `quark.cn` / `miguvideo.com` 等）自动补全 `Referer` / `User-Agent`，完整透传 `Range`（支持拖拽进度）与 `302` 跨域名重定向保头，并自动重写 `.m3u8` 相对/绝对分片与密钥 URI，流式转发不占内存。
+  - 针对国内视频 CDN（`bilivideo.com` / `iqiyi.com` / `youku.com` / `quark.cn` / `miguvideo.com` 等）自动补全 `Referer` / `User-Agent`，完整透传 `Range`（支持拖拽进度）与 `302` 跨域名重定向保头，自动解压 gzip/deflate `.m3u8` 并重写相对/绝对分片与密钥 URI，流式转发不占内存。
 - **跨代三星电视通用兼容（Tizen 5.0+ / API 5+）**
   - `Zencast.Core` 支持 `netstandard2.0` + `net8.0` 双目标，`Zencast.TizenApp` 构建 Tizen 5.0+（API 5）通用 `.tpk`，前向兼容 2019 年起的三星 Tizen 5.0/5.5 至 9.0+ 智能电视。
 - **中英双语自动适配 + 手动切换**

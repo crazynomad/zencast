@@ -306,4 +306,33 @@ public static class ZencastStrings
     public static string CastSaveNameButton(AppLanguage lang) => lang == AppLanguage.ZhCn
         ? "保存设备名称"
         : "Save Name";
+
+    // --- Photo Casting ---
+    public static string PhotoBadge(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "● 客厅相框"
+        : "● Photo Cast";
+
+    public static string PhotoLoadingStatus(AppLanguage lang, string title) => lang == AppLanguage.ZhCn
+        ? $"正在加载照片《{title}》…"
+        : $"Loading photo \"{title}\"…";
+
+    public static string PhotoShowingStatus(AppLanguage lang, string title) => lang == AppLanguage.ZhCn
+        ? $"正在展示照片《{title}》"
+        : $"Showing photo \"{title}\"";
+
+    public static string PhotoFailedStatus(AppLanguage lang, string reason) => lang == AppLanguage.ZhCn
+        ? $"照片加载失败：{reason}"
+        : $"Photo failed to load: {reason}";
+
+    public static string PhotoRemoteHints(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "[◀ / ▶] 旋转 90°   [OK / ▲▼] 显示/隐藏信息   [返回] 退出相框"
+        : "[◀ / ▶] Rotate 90°   [OK / ▲▼] Toggle Info   [Back] Exit";
+
+    public static string PhotoRotatedLabel(AppLanguage lang, int degrees) => lang == AppLanguage.ZhCn
+        ? $"已旋转 {degrees}°"
+        : $"Rotated {degrees}°";
+
+    public static string PhotoTooLargeError(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "图片体积超过 25 MB 上限"
+        : "Image exceeds 25 MB limit";
 }

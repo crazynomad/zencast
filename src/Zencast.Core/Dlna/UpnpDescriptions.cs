@@ -24,6 +24,11 @@ public static class UpnpDescriptions
         "http-get:*:application/dash+xml:*," +
         "http-get:*:audio/mpeg:*," +
         "http-get:*:audio/aac:*," +
+        "http-get:*:image/jpeg:*," +
+        "http-get:*:image/png:*," +
+        "http-get:*:image/webp:*," +
+        "http-get:*:image/gif:*," +
+        "http-get:*:image/bmp:*," +
         "http-get:*:*:*";
 
     public static string BuildDeviceDescription(CastOptions options, string baseUrl)
@@ -49,7 +54,7 @@ public static class UpnpDescriptions
     <manufacturerURL>https://github.com/crazynomad/zencast</manufacturerURL>
     <modelDescription>Zencast Open-Source DLNA MediaRenderer</modelDescription>
     <modelName>{modelName}</modelName>
-    <modelNumber>0.1.0</modelNumber>
+    <modelNumber>0.3.0</modelNumber>
     <UDN>{udn}</UDN>
     <serviceList>
       <service>
