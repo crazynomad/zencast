@@ -17,9 +17,19 @@
 
 [English](README.md) · **简体中文**
 
-[为什么需要它](#为什么需要-zencast) · [日常怎么用](#日常怎么用) · [三分钟安装](#三分钟安装) · [遥控器按键](#遥控器按键) · [隐私与权限](#隐私与权限) · [开发者专区](#开发者专区)
+[界面预览](#界面预览) · [为什么需要它](#为什么需要-zencast) · [日常怎么用](#日常怎么用) · [三分钟安装](#三分钟安装) · [遥控器按键](#遥控器按键) · [隐私与权限](#隐私与权限) · [开发者专区](#开发者专区)
 
 </div>
+
+---
+
+## 界面预览
+
+| 极简客厅首页 | 设置与扫码控制台 |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/standby-en.png" alt="极简客厅首页" width="420" /> | <img src="docs/assets/screenshots/settings-en.png" alt="设置与扫码控制台" width="420" /> |
+| **播放进度条与实时网速** | **手机网页遥控器 (`/cast`)** |
+| <img src="docs/assets/screenshots/playback-en.png" alt="播放进度条与实时网速" width="420" /> | <img src="docs/assets/screenshots/web-console-en.png" alt="手机网页遥控器" width="260" /> |
 
 ---
 

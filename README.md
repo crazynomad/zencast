@@ -17,9 +17,19 @@ Cast videos and photos from your phone to your Samsung TV cleanly — no pre-rol
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Why Zencast](#why-zencast) · [What You Can Do](#what-you-can-do) · [3-Minute Setup](#3-minute-setup) · [Remote Controls](#remote-controls) · [Privacy](#privacy--permissions) · [For Developers](#for-developers)
+[Screenshots](#screenshots) · [Why Zencast](#why-zencast) · [What You Can Do](#what-you-can-do) · [3-Minute Setup](#3-minute-setup) · [Remote Controls](#remote-controls) · [Privacy](#privacy--permissions) · [For Developers](#for-developers)
 
 </div>
+
+---
+
+## Screenshots
+
+| Minimalist Home Screen | Settings & QR Overlay |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/standby-en.png" alt="Minimalist Home Screen" width="420" /> | <img src="docs/assets/screenshots/settings-en.png" alt="Settings & QR Overlay" width="420" /> |
+| **Playback Controls & Live Speed** | **Phone Web Remote (`/cast`)** |
+| <img src="docs/assets/screenshots/playback-en.png" alt="Playback Controls & Live Speed" width="420" /> | <img src="docs/assets/screenshots/web-console-en.png" alt="Phone Web Remote" width="260" /> |
 
 ---
 
