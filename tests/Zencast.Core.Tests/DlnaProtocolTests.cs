@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using Xunit;
 using Zencast.Core;
 using Zencast.Core.Dlna;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
@@ -157,8 +158,11 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         var descXml = await http.GetStringAsync("/description.xml");
         Assert.Contains("Test Zencast", descXml);
 
-        var logsHtml = await http.GetStringAsync("/logs");
-        Assert.Contains("实时诊断日志", logsHtml);
+        var logsHtmlZh = await http.GetStringAsync("/logs?lang=zh-CN");
+        Assert.Contains("实时诊断日志", logsHtmlZh);
+
+        var logsHtmlEn = await http.GetStringAsync("/logs?lang=en");
+        Assert.Contains("Live Diagnostic Logs", logsHtmlEn);
 
         const string setUriSoap = """
 <?xml version="1.0" encoding="utf-8"?>
@@ -215,7 +219,8 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         Assert.Equal("三体·第一集", SoapParser.ExtractMediaTitle(malformed, null));
 
         Assert.Equal("demo_video.mp4", SoapParser.ExtractMediaTitle(null, "https://cdn.example.com/path/demo_video.mp4?token=1"));
-        Assert.Equal("正在播放", SoapParser.ExtractMediaTitle(null, null));
+        Assert.Equal("正在播放", SoapParser.ExtractMediaTitle(null, null, AppLanguage.ZhCn));
+        Assert.Equal("Now Playing", SoapParser.ExtractMediaTitle(null, null, AppLanguage.En));
     }
 
     [Fact]
@@ -618,6 +623,139 @@ https://cdn.example.com/seg2.ts?a=1&b=2
 
         Assert.Equal(payload.Length, downloaded.Length);
         Assert.True(proxy.CurrentBytesPerSecond > 0);
+    }
+
+    [Fact]
+    public void LanguageHelper_NormalizesAndResolvesLocaleAndAcceptLanguage()
+    {
+        Assert.Equal("auto", LanguageHelper.NormalizePreference(null));
+        Assert.Equal("auto", LanguageHelper.NormalizePreference("fr-FR"));
+        Assert.Equal("zh-CN", LanguageHelper.NormalizePreference("zh_CN"));
+        Assert.Equal("zh-CN", LanguageHelper.NormalizePreference("zh-Hans"));
+        Assert.Equal("en", LanguageHelper.NormalizePreference("en_US"));
+
+        Assert.Equal(AppLanguage.ZhCn, LanguageHelper.Resolve("auto", "zh_CN"));
+        Assert.Equal(AppLanguage.En, LanguageHelper.Resolve("auto", "en_US"));
+        Assert.Equal(AppLanguage.En, LanguageHelper.Resolve("auto", "ko_KR"));
+        Assert.Equal(AppLanguage.ZhCn, LanguageHelper.Resolve("zh-CN", "en_US"));
+        Assert.Equal(AppLanguage.En, LanguageHelper.Resolve("en", "zh_CN"));
+
+        Assert.Equal(
+            AppLanguage.ZhCn,
+            LanguageHelper.ResolveFromAcceptLanguage("en-US;q=0.7,zh-CN;q=0.9", "auto", "en_US"));
+        Assert.Equal(
+            AppLanguage.En,
+            LanguageHelper.ResolveFromAcceptLanguage("en-GB,en;q=0.9,zh-CN;q=0.5", "auto", "zh_CN"));
+        Assert.Equal(
+            AppLanguage.ZhCn,
+            LanguageHelper.ResolveFromAcceptLanguage("en-US,en;q=0.9", "zh-CN", "en_US"));
+    }
+
+    [Fact]
+    public void PlaybackCopy_SupportsEnglishLivingRoomCopyAndErrors()
+    {
+        Assert.Equal("Bilibili", PlaybackCopy.IdentifySourcePlatform("https://upos-sz-mirrorcos.bilivideo.com/a.mp4", AppLanguage.En));
+        Assert.Equal("iQIYI", PlaybackCopy.IdentifySourcePlatform("https://cache.video.iqiyi.com/a.m3u8", AppLanguage.En));
+        Assert.Equal("Youku", PlaybackCopy.IdentifySourcePlatform("https://vali-g1.cp31.ott.cibntv.net/a.mp4", AppLanguage.En));
+        Assert.Null(PlaybackCopy.IdentifySourcePlatform("https://example.com/video.mp4", AppLanguage.En));
+
+        var earlyEn = PlaybackCopy.GetInitialLoadingLine("Interstellar", 1, 0, humorous: true, AppLanguage.En);
+        Assert.Contains("Interstellar", earlyEn);
+        Assert.Contains("big screen", earlyEn);
+
+        var midEn = PlaybackCopy.GetInitialLoadingLine("Interstellar", 5, 1, humorous: true, AppLanguage.En);
+        Assert.Contains("No pre-roll ads", midEn);
+
+        var plainEn = PlaybackCopy.GetInitialLoadingLine("Interstellar", 5, 1, humorous: false, AppLanguage.En);
+        Assert.Equal("Loading video, please wait…", plainEn);
+
+        var rebufEn = PlaybackCopy.GetRebufferingLine(55, 10, 0, humorous: true, AppLanguage.En);
+        Assert.Contains("55%", rebufEn);
+        Assert.Contains("rewind 10s", rebufEn);
+
+        var (netErr, netCode) = PlaybackCopy.FormatFriendlyError("HttpConnectionTimeout", AppLanguage.En);
+        Assert.Contains("Could not reach the video source", netErr);
+        Assert.Equal("HttpConnectionTimeout", netCode);
+
+        var (codecErr, _) = PlaybackCopy.FormatFriendlyError("UnsupportedDecoderCodec", AppLanguage.En);
+        Assert.Contains("codec", codecErr);
+    }
+
+    [Fact]
+    public async Task HttpServer_SettingsApi_UpdatesLanguage_AndExposesInHealth()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var receiver = new ZencastReceiver(options, backend, logs);
+        await receiver.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(receiver.BaseUrl) };
+
+        var resEn = await http.PostAsync(
+            "/api/settings",
+            new StringContent("{\"language\":\"en\"}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, resEn.StatusCode);
+        var bodyEn = await resEn.Content.ReadAsStringAsync();
+        Assert.Contains("\"language\":\"en\"", bodyEn);
+        Assert.Contains("\"resolvedLanguage\":\"en\"", bodyEn);
+        Assert.Equal("en", options.Language);
+
+        var healthEn = await http.GetStringAsync("/health");
+        Assert.Contains("\"language\":\"en\"", healthEn);
+        Assert.Contains("\"resolvedLanguage\":\"en\"", healthEn);
+
+        var resZh = await http.PostAsync(
+            "/api/settings",
+            new StringContent("{\"language\":\"zh_CN\"}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, resZh.StatusCode);
+        Assert.Equal("zh-CN", options.Language);
+
+        var resAuto = await http.PostAsync(
+            "/api/settings",
+            new StringContent("{\"language\":\"auto\"}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, resAuto.StatusCode);
+        Assert.Equal("auto", options.Language);
+    }
+
+    [Fact]
+    public async Task HttpServer_WebPages_RespectQueryParamAndAcceptLanguageAndConfiguredLanguage()
+    {
+        var options = new CastOptions { HttpPort = 0, AdvertiseIp = "127.0.0.1", Language = "auto" };
+        var logs = new CastLogStore();
+        var backend = new FakePlayerBackend();
+        using var receiver = new ZencastReceiver(options, backend, logs);
+        await receiver.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(receiver.BaseUrl) };
+
+        using (var reqEn = new HttpRequestMessage(HttpMethod.Get, "/cast"))
+        {
+            reqEn.Headers.Add("Accept-Language", "en-US,en;q=0.9");
+            var htmlEn = await (await http.SendAsync(reqEn)).Content.ReadAsStringAsync();
+            Assert.Contains("TV Console", htmlEn);
+            Assert.Contains("Interface Language", htmlEn);
+        }
+
+        using (var reqZh = new HttpRequestMessage(HttpMethod.Get, "/cast"))
+        {
+            reqZh.Headers.Add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.5");
+            var htmlZh = await (await http.SendAsync(reqZh)).Content.ReadAsStringAsync();
+            Assert.Contains("电视控制台", htmlZh);
+            Assert.Contains("界面语言", htmlZh);
+        }
+
+        // Configured explicit language overrides Accept-Language, while ?lang= overrides all
+        options.Language = "en";
+        using (var reqPinned = new HttpRequestMessage(HttpMethod.Get, "/cast"))
+        {
+            reqPinned.Headers.Add("Accept-Language", "zh-CN,zh;q=0.9");
+            var htmlPinned = await (await http.SendAsync(reqPinned)).Content.ReadAsStringAsync();
+            Assert.Contains("TV Console", htmlPinned);
+        }
+
+        var htmlOverride = await http.GetStringAsync("/cast?lang=zh-CN");
+        Assert.Contains("电视控制台", htmlOverride);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

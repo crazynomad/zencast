@@ -1,6 +1,7 @@
 using System;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
+using Zencast.Core.Localization;
 
 namespace Zencast.TizenApp.Ui;
 
@@ -11,17 +12,34 @@ internal sealed class StandbyView
 {
     private readonly float _sx;
     private readonly float _sy;
+    private readonly TextLabel _subtitleLabel;
     private readonly TextLabel _badgeLabel;
+    private readonly TextLabel _devicePromptLabel;
     private readonly TextLabel _deviceNameLabel;
+    private readonly TextLabel _stepsHeaderLabel;
+    private readonly TextLabel _stepsBodyLabel;
     private readonly TextLabel _networkLabel;
     private readonly TextLabel _statusLabel;
+    private readonly TextLabel _qrTitleLabel;
+    private readonly TextLabel _qrSubtitleLabel;
     private readonly TextLabel _qrUrlLabel;
+    private readonly TextLabel _qrFooterLabel;
+    private readonly TextLabel _remoteFooterLabel;
     private readonly ImageView _qrImage;
+
+    private AppLanguage _language;
+    private bool _hasNetworkInfo;
+    private string _lastIp = string.Empty;
+    private bool _lastSsdpActive;
+    private string _lastLogsUrl = string.Empty;
+    private bool _hasQrUrl;
+    private bool _hasCustomStatus;
 
     public View Root { get; }
 
-    public StandbyView(Size2D windowSize, string initialDeviceName)
+    public StandbyView(Size2D windowSize, string initialDeviceName, AppLanguage initialLanguage = AppLanguage.En)
     {
+        _language = initialLanguage;
         var w = windowSize.Width > 0 ? windowSize.Width : 1920;
         var h = windowSize.Height > 0 ? windowSize.Height : 1080;
         _sx = w / 1920f;
@@ -51,13 +69,14 @@ internal sealed class StandbyView
             Size = Sz(260, 46)
         });
 
-        Root.Add(new TextLabel("三星电视开源中文投屏接收端 · 无广告 / 防盗链代理")
+        _subtitleLabel = new TextLabel("")
         {
             TextColor = new Color(0.65f, 0.73f, 0.84f, 1.0f),
-            PointSize = Pt(22),
+            PointSize = Pt(20),
             Position = Pos(330, 66),
-            Size = Sz(920, 42)
-        });
+            Size = Sz(1090, 42)
+        };
+        Root.Add(_subtitleLabel);
 
         // Header right: Status pill
         var badgeBg = new View
@@ -66,7 +85,7 @@ internal sealed class StandbyView
             Size = Sz(364, 52),
             BackgroundColor = new Color(0.08f, 0.17f, 0.27f, 1.0f)
         };
-        _badgeLabel = new TextLabel("● 服务初始化中")
+        _badgeLabel = new TextLabel("")
         {
             TextColor = new Color(0.20f, 0.83f, 0.60f, 1.0f),
             PointSize = Pt(20),
@@ -92,13 +111,14 @@ internal sealed class StandbyView
             BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.55f)
         });
 
-        leftCard.Add(new TextLabel("投屏设备名称（在手机 App 中选择此名称）")
+        _devicePromptLabel = new TextLabel("")
         {
             TextColor = new Color(0.58f, 0.68f, 0.80f, 1.0f),
             PointSize = Pt(21),
             Position = Pos(52, 42),
-            Size = Sz(1020, 36)
-        });
+            Size = Sz(1036, 36)
+        };
+        leftCard.Add(_devicePromptLabel);
 
         _deviceNameLabel = new TextLabel(initialDeviceName)
         {
@@ -118,25 +138,24 @@ internal sealed class StandbyView
         });
 
         // 3-step guide
-        leftCard.Add(new TextLabel("三步开始投屏")
+        _stepsHeaderLabel = new TextLabel("")
         {
             TextColor = new Color(0.42f, 0.78f, 0.98f, 1.0f),
             PointSize = Pt(23),
             Position = Pos(52, 220),
             Size = Sz(980, 38)
-        });
+        };
+        leftCard.Add(_stepsHeaderLabel);
 
-        leftCard.Add(new TextLabel(
-            "1. 确保手机与电视连接到同一 Wi-Fi 局域网\n" +
-            "2. 打开手机端 B 站、爱奇艺、腾讯视频、优酷或咪咕视频\n" +
-            "3. 点击播放页右上角「TV 投屏」，选择上方设备名称")
+        _stepsBodyLabel = new TextLabel("")
         {
             TextColor = new Color(0.86f, 0.90f, 0.96f, 1.0f),
-            PointSize = Pt(23),
+            PointSize = Pt(21),
             MultiLine = true,
             Position = Pos(52, 272),
-            Size = Sz(1036, 150)
-        });
+            Size = Sz(1036, 160)
+        };
+        leftCard.Add(_stepsBodyLabel);
 
         // Network & Diagnostics box
         var netBox = new View
@@ -145,7 +164,7 @@ internal sealed class StandbyView
             Size = Sz(1036, 178),
             BackgroundColor = new Color(0.045f, 0.068f, 0.115f, 1.0f)
         };
-        _networkLabel = new TextLabel("正在获取局域网地址与 SSDP 状态...")
+        _networkLabel = new TextLabel("")
         {
             TextColor = new Color(0.70f, 0.80f, 0.92f, 1.0f),
             PointSize = Pt(20),
@@ -156,7 +175,7 @@ internal sealed class StandbyView
         netBox.Add(_networkLabel);
         leftCard.Add(netBox);
 
-        _statusLabel = new TextLabel("待机中：等待手机 App 投屏")
+        _statusLabel = new TextLabel("")
         {
             TextColor = new Color(0.24f, 0.85f, 0.58f, 1.0f),
             PointSize = Pt(25),
@@ -182,23 +201,26 @@ internal sealed class StandbyView
             BackgroundColor = new Color(0.20f, 0.83f, 0.60f, 0.65f)
         });
 
-        rightCard.Add(new TextLabel("手机扫码控制台")
+        _qrTitleLabel = new TextLabel("")
         {
             TextColor = Color.White,
             PointSize = Pt(28),
             HorizontalAlignment = HorizontalAlignment.Center,
             Position = Pos(32, 42),
             Size = Sz(488, 48)
-        });
+        };
+        rightCard.Add(_qrTitleLabel);
 
-        rightCard.Add(new TextLabel("支持遥控播控 · 手动推链 · 电视改名 · 实时日志")
+        _qrSubtitleLabel = new TextLabel("")
         {
             TextColor = new Color(0.62f, 0.72f, 0.84f, 1.0f),
-            PointSize = Pt(18),
+            PointSize = Pt(17),
+            MultiLine = true,
             HorizontalAlignment = HorizontalAlignment.Center,
             Position = Pos(24, 96),
-            Size = Sz(504, 34)
-        });
+            Size = Sz(504, 48)
+        };
+        rightCard.Add(_qrSubtitleLabel);
 
         // White quiet-zone backing for sharp QR contrast
         var qrBackdrop = new View
@@ -215,7 +237,7 @@ internal sealed class StandbyView
         qrBackdrop.Add(_qrImage);
         rightCard.Add(qrBackdrop);
 
-        _qrUrlLabel = new TextLabel("正在生成控制台二维码...")
+        _qrUrlLabel = new TextLabel("")
         {
             TextColor = new Color(0.38f, 0.80f, 0.98f, 1.0f),
             PointSize = Pt(20),
@@ -226,26 +248,64 @@ internal sealed class StandbyView
         };
         rightCard.Add(_qrUrlLabel);
 
-        rightCard.Add(new TextLabel("无需安装客户端，微信/浏览器扫一扫即可使用")
+        _qrFooterLabel = new TextLabel("")
         {
             TextColor = new Color(0.50f, 0.60f, 0.72f, 1.0f),
             PointSize = Pt(17),
+            MultiLine = true,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Position = Pos(32, 680),
-            Size = Sz(488, 36)
-        });
+            Position = Pos(32, 672),
+            Size = Sz(488, 56)
+        };
+        rightCard.Add(_qrFooterLabel);
 
         Root.Add(rightCard);
 
         // Footer shortcut hint bar
-        Root.Add(new TextLabel("遥控器：[OK] 播放/暂停   [◀/▶] 快退/快进 10 秒   [▲/▼] 进度栏   [Info/0] 网速开关   [返回] 停止/退出")
+        _remoteFooterLabel = new TextLabel("")
         {
             TextColor = new Color(0.55f, 0.64f, 0.76f, 1.0f),
-            PointSize = Pt(18),
+            PointSize = Pt(17),
             HorizontalAlignment = HorizontalAlignment.Center,
             Position = Pos(96, 956),
             Size = Sz(1728, 44)
-        });
+        };
+        Root.Add(_remoteFooterLabel);
+
+        ApplyLanguage(initialLanguage);
+    }
+
+    public void ApplyLanguage(AppLanguage language)
+    {
+        _language = language;
+        _subtitleLabel.Text = ZencastStrings.StandbySubtitle(language);
+        _devicePromptLabel.Text = ZencastStrings.StandbyDeviceNamePrompt(language);
+        _stepsHeaderLabel.Text = ZencastStrings.StandbyStepsHeader(language);
+        _stepsBodyLabel.Text = ZencastStrings.StandbyStepsBody(language);
+        _qrTitleLabel.Text = ZencastStrings.StandbyQrTitle(language);
+        _qrSubtitleLabel.Text = ZencastStrings.StandbyQrSubtitle(language);
+        _qrFooterLabel.Text = ZencastStrings.StandbyQrFooter(language);
+        _remoteFooterLabel.Text = ZencastStrings.StandbyRemoteFooter(language);
+
+        if (_hasNetworkInfo)
+        {
+            ApplyNetworkBadgeAndText();
+        }
+        else
+        {
+            _badgeLabel.Text = ZencastStrings.StandbyBadgeInitializing(language);
+            _networkLabel.Text = ZencastStrings.StandbyNetworkLoading(language);
+        }
+
+        if (!_hasQrUrl)
+        {
+            _qrUrlLabel.Text = ZencastStrings.StandbyQrGenerating(language);
+        }
+
+        if (!_hasCustomStatus)
+        {
+            _statusLabel.Text = ZencastStrings.StandbyDefaultStatus(language);
+        }
     }
 
     public void UpdateDeviceName(string name)
@@ -255,16 +315,13 @@ internal sealed class StandbyView
 
     public void UpdateNetworkInfo(string ip, bool ssdpActive, string logsUrl, string castUrl, string? qrImagePath)
     {
-        _badgeLabel.Text = ssdpActive ? "● DLNA 服务运行中" : "● 仅控制台可用";
-        _badgeLabel.TextColor = ssdpActive
-            ? new Color(0.20f, 0.83f, 0.60f, 1.0f)
-            : new Color(0.96f, 0.68f, 0.25f, 1.0f);
+        _hasNetworkInfo = true;
+        _lastIp = ip;
+        _lastSsdpActive = ssdpActive;
+        _lastLogsUrl = logsUrl;
+        _hasQrUrl = true;
 
-        _networkLabel.Text =
-            $"局域网 IP : {ip}\n" +
-            $"SSDP 发现 : {(ssdpActive ? "已监听 UDP 1900（支持自动搜索）" : "UDP 1900 受限，请扫码手动推链")}\n" +
-            $"实时日志  : {logsUrl}";
-
+        ApplyNetworkBadgeAndText();
         _qrUrlLabel.Text = castUrl;
 
         if (!string.IsNullOrEmpty(qrImagePath))
@@ -273,8 +330,21 @@ internal sealed class StandbyView
         }
     }
 
+    private void ApplyNetworkBadgeAndText()
+    {
+        _badgeLabel.Text = _lastSsdpActive
+            ? ZencastStrings.StandbyBadgeSsdpActive(_language)
+            : ZencastStrings.StandbyBadgeConsoleOnly(_language);
+        _badgeLabel.TextColor = _lastSsdpActive
+            ? new Color(0.20f, 0.83f, 0.60f, 1.0f)
+            : new Color(0.96f, 0.68f, 0.25f, 1.0f);
+
+        _networkLabel.Text = ZencastStrings.StandbyNetworkInfo(_language, _lastIp, _lastSsdpActive, _lastLogsUrl);
+    }
+
     public void UpdateStatus(string text, bool isError = false)
     {
+        _hasCustomStatus = true;
         _statusLabel.Text = text;
         _statusLabel.TextColor = isError
             ? new Color(0.97f, 0.44f, 0.44f, 1.0f)

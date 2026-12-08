@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Tizen.Applications;
 using Tizen.NUI;
+using Tizen.System;
 using Zencast.Core;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
@@ -37,13 +40,15 @@ internal sealed class Program : NUIApplication
     private bool _isVideoActive;
     private bool _showNetworkSpeed = true;
     private bool _humorousBuffering = true;
+    private string _languagePreference = LanguageHelper.AutoCode;
+    private bool _localeSubscribed;
     private PlaybackTransportState _lastTransportState = PlaybackTransportState.NoMediaPresent;
     private TimeSpan? _pendingSeekTarget;
     private string? _settingsFilePath;
 
     private bool _isLoading;
-    private string _loadingTitle = "准备播放中";
-    private string? _loadingPlatform;
+    private string _loadingTitle = string.Empty;
+    private string? _loadingOriginalUrl;
     private DateTimeOffset _loadingStartedUtc;
     private DateTimeOffset? _rebufferingStartedUtc;
     private int _lastRebufferPercent = 100;
@@ -65,13 +70,17 @@ internal sealed class Program : NUIApplication
         window.BackgroundColor = Color.Transparent;
         window.KeyEvent += OnWindowKeyEvent;
 
-        var (initialName, showSpeed, humorous) = LoadPersistedSettings();
+        var (initialName, showSpeed, humorous, langPref) = LoadPersistedSettings();
         _showNetworkSpeed = showSpeed;
         _humorousBuffering = humorous;
+        _languagePreference = langPref;
 
-        _standbyView = new StandbyView(window.Size, initialName);
-        _osdView = new PlayerOsdView(window.Size);
-        _bufferingView = new BufferingOverlayView(window.Size);
+        SubscribeSystemLocaleChanges();
+        var activeLang = ResolveActiveLanguage();
+
+        _standbyView = new StandbyView(window.Size, initialName, activeLang);
+        _osdView = new PlayerOsdView(window.Size, activeLang);
+        _bufferingView = new BufferingOverlayView(window.Size, activeLang);
         _speedBadge = new SpeedBadgeView(window.Size);
 
         window.Add(_standbyView.Root);
@@ -87,14 +96,16 @@ internal sealed class Program : NUIApplication
             OnVideoActiveChanged,
             OnPlaybackStateChanged,
             OnLoadingChanged,
-            OnBufferingProgressChanged);
+            OnBufferingProgressChanged,
+            ResolveActiveLanguage);
 
         var options = new CastOptions
         {
             FriendlyName = initialName,
             HttpPort = 8088,
             ShowNetworkSpeed = _showNetworkSpeed,
-            HumorousBuffering = _humorousBuffering
+            HumorousBuffering = _humorousBuffering,
+            Language = _languagePreference
         };
 
         _receiver = new ZencastReceiver(options, _player, _logs);
@@ -103,11 +114,65 @@ internal sealed class Program : NUIApplication
         _ = StartReceiverAsync();
     }
 
-    private (string FriendlyName, bool ShowNetworkSpeed, bool HumorousBuffering) LoadPersistedSettings()
+    private AppLanguage ResolveActiveLanguage()
+    {
+        string? systemLocale = null;
+        try
+        {
+            systemLocale = SystemSettings.LocaleLanguage;
+        }
+        catch
+        {
+            systemLocale = CultureInfo.CurrentUICulture.Name;
+        }
+
+        return LanguageHelper.Resolve(_languagePreference, systemLocale);
+    }
+
+    private void SubscribeSystemLocaleChanges()
+    {
+        try
+        {
+            SystemSettings.LocaleLanguageChanged += OnSystemLocaleLanguageChanged;
+            _localeSubscribed = true;
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Locale", $"LocaleLanguageChanged subscription skipped: {ex.Message}");
+        }
+    }
+
+    private void OnSystemLocaleLanguageChanged(object? sender, LocaleLanguageChangedEventArgs e)
+    {
+        if (string.Equals(_languagePreference, LanguageHelper.AutoCode, StringComparison.OrdinalIgnoreCase))
+        {
+            PostToUi(ApplyLanguageToViews);
+        }
+    }
+
+    private void ApplyLanguageToViews()
+    {
+        var activeLang = ResolveActiveLanguage();
+        _standbyView?.ApplyLanguage(activeLang);
+        _osdView?.ApplyLanguage(activeLang);
+        _bufferingView?.ApplyLanguage(activeLang);
+
+        if (_isLoading)
+        {
+            RefreshInitialLoadingUi();
+        }
+        else if (_rebufferingStartedUtc.HasValue && _lastRebufferPercent < 100)
+        {
+            RefreshRebufferingUi(_lastRebufferPercent);
+        }
+    }
+
+    private (string FriendlyName, bool ShowNetworkSpeed, bool HumorousBuffering, string Language) LoadPersistedSettings()
     {
         var name = DefaultDeviceName;
         var showSpeed = true;
         var humorous = true;
+        var langPref = LanguageHelper.AutoCode;
 
         try
         {
@@ -134,10 +199,13 @@ internal sealed class Program : NUIApplication
                             case "humorousBuffering" when bool.TryParse(val, out var parsedHumor):
                                 humorous = parsedHumor;
                                 break;
+                            case "language" when !string.IsNullOrEmpty(val):
+                                langPref = LanguageHelper.NormalizePreference(val);
+                                break;
                         }
                     }
 
-                    return (name, showSpeed, humorous);
+                    return (name, showSpeed, humorous, langPref);
                 }
 
                 // Migrate legacy device-name.txt if present
@@ -149,7 +217,7 @@ internal sealed class Program : NUIApplication
                     {
                         name = saved;
                     }
-                    PersistSettings(name, showSpeed, humorous);
+                    PersistSettings(name, showSpeed, humorous, langPref);
                 }
             }
         }
@@ -158,10 +226,10 @@ internal sealed class Program : NUIApplication
             _logs.Warn("Settings", $"Failed to read saved settings: {ex.Message}");
         }
 
-        return (name, showSpeed, humorous);
+        return (name, showSpeed, humorous, langPref);
     }
 
-    private void PersistSettings(string friendlyName, bool showNetworkSpeed, bool humorousBuffering)
+    private void PersistSettings(string friendlyName, bool showNetworkSpeed, bool humorousBuffering, string languagePreference)
     {
         try
         {
@@ -170,7 +238,8 @@ internal sealed class Program : NUIApplication
             {
                 $"friendlyName={friendlyName}",
                 $"showNetworkSpeed={(showNetworkSpeed ? "true" : "false")}",
-                $"humorousBuffering={(humorousBuffering ? "true" : "false")}"
+                $"humorousBuffering={(humorousBuffering ? "true" : "false")}",
+                $"language={LanguageHelper.NormalizePreference(languagePreference)}"
             };
             File.WriteAllLines(_settingsFilePath!, lines);
         }
@@ -182,7 +251,7 @@ internal sealed class Program : NUIApplication
 
     private void OnFriendlyNameChanged(string newName)
     {
-        PersistSettings(newName, _showNetworkSpeed, _humorousBuffering);
+        PersistSettings(newName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
         PostToUi(() => _standbyView?.UpdateDeviceName(newName));
     }
 
@@ -190,19 +259,13 @@ internal sealed class Program : NUIApplication
     {
         _showNetworkSpeed = options.ShowNetworkSpeed;
         _humorousBuffering = options.HumorousBuffering;
-        PersistSettings(options.FriendlyName, _showNetworkSpeed, _humorousBuffering);
+        _languagePreference = LanguageHelper.NormalizePreference(options.Language);
+        PersistSettings(options.FriendlyName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
 
         PostToUi(() =>
         {
+            ApplyLanguageToViews();
             SyncSpeedBadgeState();
-            if (_isLoading)
-            {
-                RefreshInitialLoadingUi();
-            }
-            else if (_rebufferingStartedUtc.HasValue && _lastRebufferPercent < 100)
-            {
-                RefreshRebufferingUi(_lastRebufferPercent);
-            }
         });
     }
 
@@ -228,7 +291,7 @@ internal sealed class Program : NUIApplication
         catch (Exception ex)
         {
             _logs.Error("TizenApp", $"Receiver startup failed: {ex.Message}");
-            OnPlayerStatusChanged($"启动失败: {ex.Message}");
+            OnPlayerStatusChanged(ZencastStrings.StatusStartupFailed(ResolveActiveLanguage(), ex.Message), true);
         }
     }
 
@@ -321,10 +384,11 @@ internal sealed class Program : NUIApplication
                 if (_receiver is not null)
                 {
                     var nextShowSpeed = !_showNetworkSpeed;
-                    _ = _receiver.UpdateDisplaySettingsAsync(nextShowSpeed, null, CancellationToken.None);
+                    _ = _receiver.UpdateDisplaySettingsAsync(nextShowSpeed, null, null, CancellationToken.None);
                     if (_isVideoActive)
                     {
-                        ShowOsdTransient(nextShowSpeed ? "● 网速显示：已开启" : "● 网速显示：已关闭");
+                        var lang = ResolveActiveLanguage();
+                        ShowOsdTransient(ZencastStrings.OsdSpeedToggled(lang, nextShowSpeed));
                     }
                 }
                 break;
@@ -355,7 +419,11 @@ internal sealed class Program : NUIApplication
         if (info.Duration > TimeSpan.Zero && next > info.Duration) next = info.Duration;
 
         _pendingSeekTarget = next;
-        var label = deltaSeconds < 0 ? $"⏪ 快退至 {FormatShort(next)}" : $"⏩ 快进至 {FormatShort(next)}";
+        var lang = ResolveActiveLanguage();
+        var formatted = FormatShort(next);
+        var label = deltaSeconds < 0
+            ? ZencastStrings.OsdSeekBackward(lang, formatted)
+            : ZencastStrings.OsdSeekForward(lang, formatted);
         ShowOsdTransient(label, next);
 
         _seekDebounceTimer?.Dispose();
@@ -374,18 +442,22 @@ internal sealed class Program : NUIApplication
     {
         PostToUi(() =>
         {
+            var lang = ResolveActiveLanguage();
             if (isLoading)
             {
                 _isLoading = true;
-                _loadingTitle = string.IsNullOrWhiteSpace(cleanTitle) ? "正在准备影片" : cleanTitle!;
-                _loadingPlatform = PlaybackCopy.IdentifySourcePlatform(originalUrl);
+                _loadingTitle = string.IsNullOrWhiteSpace(cleanTitle)
+                    ? ZencastStrings.PreparingVideoTitle(lang)
+                    : cleanTitle!;
+                _loadingOriginalUrl = originalUrl;
                 _loadingStartedUtc = DateTimeOffset.UtcNow;
                 _rebufferingStartedUtc = null;
                 _lastRebufferPercent = 100;
 
+                var platform = PlaybackCopy.IdentifySourcePlatform(_loadingOriginalUrl, lang);
                 var speedText = GetFormattedSpeed();
-                var copyLine = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, 0, 0, _humorousBuffering);
-                _bufferingView?.ShowInitialLoading(_loadingPlatform, _loadingTitle, copyLine, speedText, _showNetworkSpeed);
+                var copyLine = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, 0, 0, _humorousBuffering, lang);
+                _bufferingView?.ShowInitialLoading(platform, _loadingTitle, copyLine, speedText, _showNetworkSpeed);
                 StartLoadingTimers();
             }
             else
@@ -484,15 +556,9 @@ internal sealed class Program : NUIApplication
         });
     }
 
-    private void OnPlayerStatusChanged(string text)
+    private void OnPlayerStatusChanged(string text, bool isError)
     {
-        PostToUi(() =>
-        {
-            var isErr = text.StartsWith("播放失败", StringComparison.Ordinal) ||
-                        text.StartsWith("播放错误", StringComparison.Ordinal) ||
-                        text.StartsWith("启动失败", StringComparison.Ordinal);
-            _standbyView?.UpdateStatus(text, isErr);
-        });
+        PostToUi(() => _standbyView?.UpdateStatus(text, isError));
     }
 
     private void StartLoadingTimers()
@@ -557,18 +623,21 @@ internal sealed class Program : NUIApplication
     private void RefreshInitialLoadingUi()
     {
         if (!_isLoading) return;
+        var lang = ResolveActiveLanguage();
         var elapsed = (int)Math.Max(0, (DateTimeOffset.UtcNow - _loadingStartedUtc).TotalSeconds);
         var tick = elapsed / 3;
-        var copy = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, elapsed, tick, _humorousBuffering);
-        _bufferingView?.UpdateInitialLoading(_loadingPlatform, _loadingTitle, copy, GetFormattedSpeed(), _showNetworkSpeed);
+        var platform = PlaybackCopy.IdentifySourcePlatform(_loadingOriginalUrl, lang);
+        var copy = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, elapsed, tick, _humorousBuffering, lang);
+        _bufferingView?.UpdateInitialLoading(platform, _loadingTitle, copy, GetFormattedSpeed(), _showNetworkSpeed);
     }
 
     private void RefreshRebufferingUi(int percent)
     {
         if (!_rebufferingStartedUtc.HasValue) return;
+        var lang = ResolveActiveLanguage();
         var elapsed = (int)Math.Max(0, (DateTimeOffset.UtcNow - _rebufferingStartedUtc.Value).TotalSeconds);
         var tick = elapsed / 3;
-        var copy = PlaybackCopy.GetRebufferingLine(percent, elapsed, tick, _humorousBuffering);
+        var copy = PlaybackCopy.GetRebufferingLine(percent, elapsed, tick, _humorousBuffering, lang);
         _bufferingView?.ShowRebuffering(percent, copy, GetFormattedSpeed(), _showNetworkSpeed);
     }
 
@@ -688,6 +757,19 @@ internal sealed class Program : NUIApplication
 
     protected override void OnTerminate()
     {
+        if (_localeSubscribed)
+        {
+            try
+            {
+                SystemSettings.LocaleLanguageChanged -= OnSystemLocaleLanguageChanged;
+            }
+            catch
+            {
+                // Ignore unsubscription errors
+            }
+            _localeSubscribed = false;
+        }
+
         HideOsd();
         StopLoadingTimers();
         _speedBadgeTimer?.Dispose();

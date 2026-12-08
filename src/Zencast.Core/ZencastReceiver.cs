@@ -1,4 +1,5 @@
 using Zencast.Core.Dlna;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
@@ -45,7 +46,10 @@ public sealed class ZencastReceiver : IDisposable
             UpdateDisplaySettingsAsync);
     }
 
-    public Task UpdateDisplaySettingsAsync(bool? showNetworkSpeed, bool? humorousBuffering, CancellationToken ct = default)
+    public Task UpdateDisplaySettingsAsync(bool? showNetworkSpeed, bool? humorousBuffering, CancellationToken ct = default) =>
+        UpdateDisplaySettingsAsync(showNetworkSpeed, humorousBuffering, null, ct);
+
+    public Task UpdateDisplaySettingsAsync(bool? showNetworkSpeed, bool? humorousBuffering, string? language, CancellationToken ct = default)
     {
         if (showNetworkSpeed.HasValue)
         {
@@ -57,9 +61,14 @@ public sealed class ZencastReceiver : IDisposable
             _options.HumorousBuffering = humorousBuffering.Value;
         }
 
+        if (language is not null)
+        {
+            _options.Language = LanguageHelper.NormalizePreference(language);
+        }
+
         Logs.Info(
             "Settings",
-            $"Display settings -> ShowNetworkSpeed={_options.ShowNetworkSpeed}, HumorousBuffering={_options.HumorousBuffering}");
+            $"Display settings -> ShowNetworkSpeed={_options.ShowNetworkSpeed}, HumorousBuffering={_options.HumorousBuffering}, Language={_options.Language}");
         SettingsChanged?.Invoke(_options);
         return Task.CompletedTask;
     }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Zencast.Core.Dlna;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
@@ -65,7 +66,7 @@ internal static class SimpleJson
         return sb.ToString();
     }
 
-    public static string SerializePlaybackInfo(PlaybackInfo? playback)
+    public static string SerializePlaybackInfo(PlaybackInfo? playback, AppLanguage language = AppLanguage.ZhCn)
     {
         if (playback is null)
         {
@@ -75,7 +76,7 @@ internal static class SimpleJson
         var sb = new StringBuilder(256);
         sb.Append('{');
         sb.Append("\"state\":").Append(Escape(playback.State.ToString())).Append(',');
-        sb.Append("\"title\":").Append(Escape(SoapParser.ExtractMediaTitle(playback.CurrentMetadata, playback.CurrentUri))).Append(',');
+        sb.Append("\"title\":").Append(Escape(SoapParser.ExtractMediaTitle(playback.CurrentMetadata, playback.CurrentUri, language))).Append(',');
         sb.Append("\"currentUri\":").Append(Escape(playback.CurrentUri)).Append(',');
         sb.Append("\"currentMetadata\":").Append(Escape(playback.CurrentMetadata)).Append(',');
         sb.Append("\"duration\":").Append(Escape(playback.Duration.ToString("c", CultureInfo.InvariantCulture))).Append(',');
@@ -87,11 +88,11 @@ internal static class SimpleJson
         return sb.ToString();
     }
 
-    public static string SerializeLogsPayload(PlaybackInfo? playback, IReadOnlyList<CastLogEntry> logs)
+    public static string SerializeLogsPayload(PlaybackInfo? playback, IReadOnlyList<CastLogEntry> logs, AppLanguage language = AppLanguage.ZhCn)
     {
         var sb = new StringBuilder(512);
         sb.Append("{\"playback\":");
-        sb.Append(SerializePlaybackInfo(playback));
+        sb.Append(SerializePlaybackInfo(playback, language));
         sb.Append(",\"logs\":[");
 
         for (var i = 0; i < logs.Count; i++)
@@ -120,7 +121,9 @@ internal static class SimpleJson
         PlaybackInfo playback,
         double speedBytesPerSec = 0,
         bool showNetworkSpeed = true,
-        bool humorousBuffering = true)
+        bool humorousBuffering = true,
+        string language = LanguageHelper.AutoCode,
+        AppLanguage resolvedLanguage = AppLanguage.En)
     {
         var roundedSpeed = speedBytesPerSec > 0 ? (long)Math.Round(speedBytesPerSec) : 0L;
         var sb = new StringBuilder(384);
@@ -132,9 +135,11 @@ internal static class SimpleJson
         sb.Append("\"speedText\":").Append(Escape(TransferSpeedMeter.FormatSpeed(speedBytesPerSec))).Append(',');
         sb.Append("\"settings\":{");
         sb.Append("\"showNetworkSpeed\":").Append(showNetworkSpeed ? "true" : "false").Append(',');
-        sb.Append("\"humorousBuffering\":").Append(humorousBuffering ? "true" : "false");
+        sb.Append("\"humorousBuffering\":").Append(humorousBuffering ? "true" : "false").Append(',');
+        sb.Append("\"language\":").Append(Escape(LanguageHelper.NormalizePreference(language))).Append(',');
+        sb.Append("\"resolvedLanguage\":").Append(Escape(LanguageHelper.ToCode(resolvedLanguage)));
         sb.Append("},");
-        sb.Append("\"playback\":").Append(SerializePlaybackInfo(playback));
+        sb.Append("\"playback\":").Append(SerializePlaybackInfo(playback, resolvedLanguage));
         sb.Append('}');
         return sb.ToString();
     }

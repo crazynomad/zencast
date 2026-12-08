@@ -1,4 +1,5 @@
 using Zencast.Core;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.DesktopHost;
 
@@ -22,6 +23,9 @@ for (var i = 0; i < args.Length; i++)
         case "--ip" when i + 1 < args.Length:
             options.AdvertiseIp = args[++i];
             break;
+        case "--lang" when i + 1 < args.Length:
+            options.Language = LanguageHelper.NormalizePreference(args[++i]);
+            break;
         case "--player" when i + 1 < args.Length:
             playerMode = args[++i].ToLowerInvariant() switch
             {
@@ -34,6 +38,7 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
+var activeLang = LanguageHelper.Resolve(options.Language);
 var logs = new CastLogStore();
 using var player = new DesktopPlayerBackend(playerMode, logs);
 await using var receiver = new ZencastReceiver(options, player, logs);
@@ -48,14 +53,30 @@ Console.CancelKeyPress += (_, e) =>
 await receiver.StartAsync(cts.Token);
 
 Console.WriteLine("=================================================");
-Console.WriteLine($" Zencast DesktopHost 已启动");
-Console.WriteLine($" 设备名称 : {options.FriendlyName}");
-Console.WriteLine($" 广播 IP  : {receiver.ResolvedIp}");
-Console.WriteLine($" SSDP 状态: {(receiver.SsdpActive ? "已监听 UDP 1900" : "未绑定 UDP 1900 (可用 /cast 测试)")}");
-Console.WriteLine($" 播放模式 : {playerMode}");
-Console.WriteLine($" 实时日志 : {receiver.LogsUrl}");
-Console.WriteLine($" 手动推链 : {receiver.CastPageUrl}");
-Console.WriteLine(" 按 Ctrl+C 退出");
+if (activeLang == AppLanguage.ZhCn)
+{
+    Console.WriteLine(" Zencast DesktopHost 已启动");
+    Console.WriteLine($" 设备名称 : {options.FriendlyName}");
+    Console.WriteLine($" 界面语言 : {options.Language} (当前: {LanguageHelper.ToCode(activeLang)})");
+    Console.WriteLine($" 广播 IP  : {receiver.ResolvedIp}");
+    Console.WriteLine($" SSDP 状态: {(receiver.SsdpActive ? "已监听 UDP 1900" : "未绑定 UDP 1900 (可用 /cast 测试)")}");
+    Console.WriteLine($" 播放模式 : {playerMode}");
+    Console.WriteLine($" 实时日志 : {receiver.LogsUrl}");
+    Console.WriteLine($" 手动推链 : {receiver.CastPageUrl}");
+    Console.WriteLine(" 按 Ctrl+C 退出");
+}
+else
+{
+    Console.WriteLine(" Zencast DesktopHost started");
+    Console.WriteLine($" Device Name : {options.FriendlyName}");
+    Console.WriteLine($" Language    : {options.Language} (active: {LanguageHelper.ToCode(activeLang)})");
+    Console.WriteLine($" Advertise IP: {receiver.ResolvedIp}");
+    Console.WriteLine($" SSDP Status : {(receiver.SsdpActive ? "Listening on UDP 1900" : "UDP 1900 unavailable (use /cast to test)")}");
+    Console.WriteLine($" Player Mode : {playerMode}");
+    Console.WriteLine($" Live Logs   : {receiver.LogsUrl}");
+    Console.WriteLine($" Web Console : {receiver.CastPageUrl}");
+    Console.WriteLine(" Press Ctrl+C to exit");
+}
 Console.WriteLine("=================================================");
 
 try
@@ -64,5 +85,7 @@ try
 }
 catch (OperationCanceledException)
 {
-    Console.WriteLine("\n正在发送 ssdp:byebye 并停止 Zencast...");
+    Console.WriteLine(activeLang == AppLanguage.ZhCn
+        ? "\n正在发送 ssdp:byebye 并停止 Zencast..."
+        : "\nSending ssdp:byebye and stopping Zencast...");
 }

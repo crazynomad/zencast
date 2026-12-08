@@ -1,5 +1,6 @@
 using System.Net;
 using Zencast.Core.Internal;
+using Zencast.Core.Localization;
 using Zencast.Core.Player;
 
 namespace Zencast.Core.Logging;
@@ -51,23 +52,41 @@ public sealed class CastLogStore
         }
     }
 
-    public string RenderJson(PlaybackInfo? playback = null)
+    public string RenderJson(PlaybackInfo? playback = null, AppLanguage language = AppLanguage.ZhCn)
     {
-        return SimpleJson.SerializeLogsPayload(playback, GetSnapshot());
+        return SimpleJson.SerializeLogsPayload(playback, GetSnapshot(), language);
     }
 
-    public string RenderHtml(string deviceName, string baseUrl)
+    public string RenderHtml(string deviceName, string baseUrl, AppLanguage language = AppLanguage.ZhCn)
     {
         var safeName = WebUtility.HtmlEncode(deviceName);
         var safeUrl = WebUtility.HtmlEncode(baseUrl);
+        var langCode = ZencastStrings.HtmlLang(language);
+        var titleSuffix = WebUtility.HtmlEncode(ZencastStrings.LogsPageTitleSuffix(language));
+        var headingSuffix = WebUtility.HtmlEncode(ZencastStrings.LogsHeadingSuffix(language));
+        var serviceUrlLabel = WebUtility.HtmlEncode(ZencastStrings.LogsServiceUrlLabel(language));
+        var castLinkLabel = WebUtility.HtmlEncode(ZencastStrings.LogsCastLinkLabel(language));
+        var refreshLabel = WebUtility.HtmlEncode(ZencastStrings.LogsRefreshLabel(language));
+        var loadingPlayback = WebUtility.HtmlEncode(ZencastStrings.LogsLoadingPlayback(language));
+        var loadingEntries = WebUtility.HtmlEncode(ZencastStrings.LogsLoadingEntries(language));
+
+        var stateLabel = SimpleJson.Escape(ZencastStrings.LogsStateLabel(language));
+        var volLabel = SimpleJson.Escape(ZencastStrings.LogsVolumeLabel(language));
+        var mutedLabel = SimpleJson.Escape(ZencastStrings.LogsMutedLabel(language));
+        var urlLabel = SimpleJson.Escape(ZencastStrings.LogsUrlLabel(language));
+        var errLabel = SimpleJson.Escape(ZencastStrings.LogsErrorLabel(language));
+        var noneLabel = SimpleJson.Escape(ZencastStrings.LogsNoneLabel(language));
+        var emptyList = SimpleJson.Escape(ZencastStrings.LogsEmptyList(language));
+        var refreshFailed = SimpleJson.Escape(ZencastStrings.LogsRefreshFailedPrefix(language));
+        var langParam = LanguageHelper.ToCode(language);
 
         return $$"""
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{langCode}}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{{safeName}} - 实时日志</title>
+  <title>{{safeName}} - {{titleSuffix}}</title>
   <style>
     :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { margin: 0; background: #0f1117; color: #e6edf3; padding: 16px; }
@@ -87,33 +106,43 @@ public sealed class CastLogStore
 <body>
   <header>
     <div>
-      <h1>{{safeName}} · 实时诊断日志</h1>
-      <div class="meta">服务地址: {{safeUrl}} | <a href="/cast">手动推链测试页 (/cast)</a> | <a href="/description.xml">UPnP XML</a></div>
+      <h1>{{safeName}} · {{headingSuffix}}</h1>
+      <div class="meta">{{serviceUrlLabel}} {{safeUrl}} | <a href="/cast?lang={{langParam}}">{{castLinkLabel}}</a> | <a href="/description.xml">UPnP XML</a> | <a href="/logs?lang=zh-CN">中文</a> / <a href="/logs?lang=en">EN</a></div>
     </div>
-    <div class="meta" id="refreshInfo">每 2 秒自动刷新</div>
+    <div class="meta" id="refreshInfo">{{refreshLabel}}</div>
   </header>
-  <div class="status" id="playback">加载播放状态中...</div>
-  <div class="logs" id="logList">加载日志中...</div>
+  <div class="status" id="playback">{{loadingPlayback}}</div>
+  <div class="logs" id="logList">{{loadingEntries}}</div>
   <script>
+    const L = {
+      state: {{stateLabel}},
+      vol: {{volLabel}},
+      muted: {{mutedLabel}},
+      url: {{urlLabel}},
+      err: {{errLabel}},
+      none: {{noneLabel}},
+      empty: {{emptyList}},
+      fail: {{refreshFailed}}
+    };
     function esc(s) {
       return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
     }
     async function poll() {
       try {
-        const res = await fetch('/api/logs', { cache: 'no-store' });
+        const res = await fetch('/api/logs?lang={{langParam}}', { cache: 'no-store' });
         const data = await res.json();
         const pb = data.playback || {};
         document.getElementById('playback').innerHTML =
-          `<b>状态:</b> ${esc(pb.state)} | <b>音量:</b> ${esc(pb.volume)} | <b>静音:</b> ${esc(pb.muted)} | <b>当前URL:</b> ${esc(pb.currentUri || '无')}` +
-          (pb.lastError ? `<br/><span style="color:#f85149"><b>错误:</b> ${esc(pb.lastError)}</span>` : '');
+          `<b>${esc(L.state)}</b> ${esc(pb.state)} | <b>${esc(L.vol)}</b> ${esc(pb.volume)} | <b>${esc(L.muted)}</b> ${esc(pb.muted)} | <b>${esc(L.url)}</b> ${esc(pb.currentUri || L.none)}` +
+          (pb.lastError ? `<br/><span style="color:#f85149"><b>${esc(L.err)}</b> ${esc(pb.lastError)}</span>` : '');
         const list = document.getElementById('logList');
         const rows = (data.logs || []).slice().reverse().map(e => {
           const ts = new Date(e.timestamp).toLocaleTimeString();
           return `<div class="row"><span class="${esc(e.level)}">[${esc(ts)} ${esc(e.level)}]</span> <span class="cat">[${esc(e.category)}]</span> ${esc(e.message)}</div>`;
         });
-        list.innerHTML = rows.join('') || '<div class="row">暂无日志</div>';
+        list.innerHTML = rows.join('') || `<div class="row">${esc(L.empty)}</div>`;
       } catch (err) {
-        document.getElementById('refreshInfo').textContent = '刷新失败: ' + err;
+        document.getElementById('refreshInfo').textContent = L.fail + err;
       }
     }
     poll();

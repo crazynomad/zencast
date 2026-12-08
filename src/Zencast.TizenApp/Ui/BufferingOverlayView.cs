@@ -1,6 +1,7 @@
 using System;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
+using Zencast.Core.Localization;
 
 namespace Zencast.TizenApp.Ui;
 
@@ -29,12 +30,15 @@ internal sealed class BufferingOverlayView
     private readonly TextLabel _rebufferingSpeedLabel;
     private readonly View _rebufferingFill;
 
+    private AppLanguage _language;
+
     public View Root { get; }
     public bool IsInitialLoadingVisible { get; private set; }
     public bool IsRebufferingVisible { get; private set; }
 
-    public BufferingOverlayView(Size2D windowSize)
+    public BufferingOverlayView(Size2D windowSize, AppLanguage initialLanguage = AppLanguage.En)
     {
+        _language = initialLanguage;
         var w = windowSize.Width > 0 ? windowSize.Width : 1920;
         var h = windowSize.Height > 0 ? windowSize.Height : 1080;
         _sx = w / 1920f;
@@ -61,7 +65,7 @@ internal sealed class BufferingOverlayView
             BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.95f)
         });
 
-        _initialPlatformLabel = new TextLabel("● 客厅投屏")
+        _initialPlatformLabel = new TextLabel(ZencastStrings.BufferingDefaultPlatformBadge(initialLanguage))
         {
             TextColor = new Color(0.22f, 0.74f, 0.97f, 1.0f),
             PointSize = Pt(22),
@@ -80,7 +84,7 @@ internal sealed class BufferingOverlayView
         };
         _initialCard.Add(_initialSpeedLabel);
 
-        _initialTitleLabel = new TextLabel("准备播放中")
+        _initialTitleLabel = new TextLabel(ZencastStrings.BufferingPreparingFallbackTitle(initialLanguage))
         {
             TextColor = Color.White,
             PointSize = Pt(42),
@@ -89,10 +93,10 @@ internal sealed class BufferingOverlayView
         };
         _initialCard.Add(_initialTitleLabel);
 
-        _initialCopyLabel = new TextLabel("片子已送到客厅，马上开演…")
+        _initialCopyLabel = new TextLabel("")
         {
             TextColor = new Color(0.76f, 0.84f, 0.94f, 1.0f),
-            PointSize = Pt(26),
+            PointSize = Pt(25),
             MultiLine = true,
             Position = Pos(52, 192),
             Size = Sz(916, 86)
@@ -130,10 +134,10 @@ internal sealed class BufferingOverlayView
             BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.75f)
         });
 
-        _rebufferingCopyLabel = new TextLabel("◌ 缓冲中 0% · 画面追赶中，马上接上")
+        _rebufferingCopyLabel = new TextLabel("")
         {
             TextColor = Color.White,
-            PointSize = Pt(22),
+            PointSize = Pt(21),
             VerticalAlignment = VerticalAlignment.Center,
             Position = Pos(28, 14),
             Size = Sz(710, 42)
@@ -171,6 +175,11 @@ internal sealed class BufferingOverlayView
         Root.Hide();
     }
 
+    public void ApplyLanguage(AppLanguage language)
+    {
+        _language = language;
+    }
+
     public void ShowInitialLoading(string? platformName, string title, string copyLine, string? speedText, bool showSpeed)
     {
         IsRebufferingVisible = false;
@@ -188,10 +197,12 @@ internal sealed class BufferingOverlayView
     public void UpdateInitialLoading(string? platformName, string title, string copyLine, string? speedText, bool showSpeed)
     {
         _initialPlatformLabel.Text = string.IsNullOrWhiteSpace(platformName)
-            ? "● 客厅投屏 · 大屏播放"
-            : $"● {platformName} · 大屏投屏";
+            ? ZencastStrings.BufferingDefaultPlatformBadge(_language)
+            : ZencastStrings.BufferingPlatformBadge(_language, platformName!);
 
-        var cleanTitle = string.IsNullOrWhiteSpace(title) ? "正在准备影片" : title.Trim();
+        var cleanTitle = string.IsNullOrWhiteSpace(title)
+            ? ZencastStrings.PreparingVideoTitle(_language)
+            : title.Trim();
         if (cleanTitle.Length > 26)
         {
             cleanTitle = cleanTitle.Substring(0, 26) + "…";

@@ -4,6 +4,7 @@ using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Zencast.Core.Localization;
 
 namespace Zencast.Core.Dlna;
 
@@ -20,7 +21,7 @@ public static class SoapParser
         "<(?:[a-zA-Z0-9_-]+:)?title[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?title>",
         RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
 
-    public static string ExtractMediaTitle(string? didlMetadata, string? fallbackUrl)
+    public static string ExtractMediaTitle(string? didlMetadata, string? fallbackUrl, AppLanguage language = AppLanguage.ZhCn)
     {
         if (!string.IsNullOrWhiteSpace(didlMetadata))
         {
@@ -68,7 +69,7 @@ public static class SoapParser
             }
         }
 
-        return "正在播放";
+        return ZencastStrings.DefaultMediaTitle(language);
     }
 
     public static string? ExtractActionName(string? soapActionHeader, string xmlBody)

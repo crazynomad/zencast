@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using Zencast.Core.Localization;
 
 namespace Zencast.Core;
 
@@ -17,6 +18,7 @@ public sealed class CastOptions
     public string? AdvertiseIp { get; set; }
     public bool ShowNetworkSpeed { get; set; } = true;
     public bool HumorousBuffering { get; set; } = true;
+    public string Language { get; set; } = LanguageHelper.AutoCode;
 
     /// <summary>
     /// Resolves the IPv4 address advertised over SSDP and UPnP description XML.

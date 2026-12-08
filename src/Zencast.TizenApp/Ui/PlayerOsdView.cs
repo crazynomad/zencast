@@ -2,6 +2,7 @@ using System;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using Zencast.Core.Dlna;
+using Zencast.Core.Localization;
 using Zencast.Core.Player;
 
 namespace Zencast.TizenApp.Ui;
@@ -17,14 +18,18 @@ internal sealed class PlayerOsdView
     private readonly TextLabel _stateLabel;
     private readonly TextLabel _titleLabel;
     private readonly TextLabel _timeLabel;
+    private readonly TextLabel _hintsLabel;
     private readonly View _progressFill;
     private readonly View _progressThumb;
+
+    private AppLanguage _language;
 
     public View Root { get; }
     public bool IsVisible { get; private set; }
 
-    public PlayerOsdView(Size2D windowSize)
+    public PlayerOsdView(Size2D windowSize, AppLanguage initialLanguage = AppLanguage.En)
     {
+        _language = initialLanguage;
         var w = windowSize.Width > 0 ? windowSize.Width : 1920;
         var h = windowSize.Height > 0 ? windowSize.Height : 1080;
         _sx = w / 1920f;
@@ -46,12 +51,12 @@ internal sealed class PlayerOsdView
             BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.85f)
         });
 
-        _stateLabel = new TextLabel("▶ 正在播放")
+        _stateLabel = new TextLabel(ZencastStrings.OsdStatePlaying(initialLanguage))
         {
             TextColor = new Color(0.22f, 0.74f, 0.97f, 1.0f),
             PointSize = Pt(22),
             Position = Pos(48, 26),
-            Size = Sz(360, 38)
+            Size = Sz(520, 38)
         };
         Root.Add(_stateLabel);
 
@@ -65,7 +70,7 @@ internal sealed class PlayerOsdView
         };
         Root.Add(_timeLabel);
 
-        _titleLabel = new TextLabel("正在播放")
+        _titleLabel = new TextLabel(ZencastStrings.DefaultMediaTitle(initialLanguage))
         {
             TextColor = Color.White,
             PointSize = Pt(34),
@@ -97,15 +102,22 @@ internal sealed class PlayerOsdView
         trackBg.Add(_progressThumb);
         Root.Add(trackBg);
 
-        Root.Add(new TextLabel("[OK] 播放/暂停   [◀ / ▶] 快退/快进 10 秒   [返回] 停止投屏")
+        _hintsLabel = new TextLabel(ZencastStrings.OsdRemoteHints(initialLanguage))
         {
             TextColor = new Color(0.62f, 0.70f, 0.82f, 1.0f),
             PointSize = Pt(18),
             Position = Pos(48, 160),
             Size = Sz(1600, 30)
-        });
+        };
+        Root.Add(_hintsLabel);
 
         Root.Hide();
+    }
+
+    public void ApplyLanguage(AppLanguage language)
+    {
+        _language = language;
+        _hintsLabel.Text = ZencastStrings.OsdRemoteHints(language);
     }
 
     public void Update(PlaybackInfo info, string? overrideStatus = null, TimeSpan? previewPosition = null)
@@ -114,7 +126,7 @@ internal sealed class PlayerOsdView
         if (pos < TimeSpan.Zero) pos = TimeSpan.Zero;
         var dur = info.Duration;
 
-        _titleLabel.Text = SoapParser.ExtractMediaTitle(info.CurrentMetadata, info.CurrentUri);
+        _titleLabel.Text = SoapParser.ExtractMediaTitle(info.CurrentMetadata, info.CurrentUri, _language);
 
         if (!string.IsNullOrEmpty(overrideStatus))
         {
@@ -123,12 +135,12 @@ internal sealed class PlayerOsdView
         }
         else if (info.State == PlaybackTransportState.PausedPlayback)
         {
-            _stateLabel.Text = "⏸ 已暂停";
+            _stateLabel.Text = ZencastStrings.OsdStatePaused(_language);
             _stateLabel.TextColor = new Color(0.96f, 0.72f, 0.25f, 1.0f);
         }
         else
         {
-            _stateLabel.Text = "▶ 正在播放";
+            _stateLabel.Text = ZencastStrings.OsdStatePlaying(_language);
             _stateLabel.TextColor = new Color(0.22f, 0.74f, 0.97f, 1.0f);
         }
 

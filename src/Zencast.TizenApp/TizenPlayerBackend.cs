@@ -5,6 +5,7 @@ using Tizen.Multimedia;
 using Tizen.NUI;
 using Tizen.System;
 using Zencast.Core.Dlna;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 
@@ -18,11 +19,12 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private readonly Window _window;
     private readonly SynchronizationContext? _uiContext;
     private readonly CastLogStore _logs;
-    private readonly Action<string>? _onStatusChanged;
+    private readonly Action<string, bool>? _onStatusChanged;
     private readonly Action<bool>? _onVideoActiveChanged;
     private readonly Action<PlaybackTransportState, string?>? _onPlaybackStateChanged;
     private readonly Action<bool, string?, string?>? _onLoadingChanged;
     private readonly Action<int>? _onBufferingProgressChanged;
+    private readonly Func<AppLanguage>? _getLanguage;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _controlLock = new(1, 1);
 
@@ -37,15 +39,18 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     public event EventHandler? PlaybackCompleted;
 
+    private AppLanguage CurrentLanguage => _getLanguage?.Invoke() ?? AppLanguage.En;
+
     public TizenPlayerBackend(
         Window window,
         SynchronizationContext? uiContext,
         CastLogStore logs,
-        Action<string>? onStatusChanged = null,
+        Action<string, bool>? onStatusChanged = null,
         Action<bool>? onVideoActiveChanged = null,
         Action<PlaybackTransportState, string?>? onPlaybackStateChanged = null,
         Action<bool, string?, string?>? onLoadingChanged = null,
-        Action<int>? onBufferingProgressChanged = null)
+        Action<int>? onBufferingProgressChanged = null,
+        Func<AppLanguage>? getLanguage = null)
     {
         _window = window;
         _uiContext = uiContext;
@@ -55,6 +60,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         _onPlaybackStateChanged = onPlaybackStateChanged;
         _onLoadingChanged = onLoadingChanged;
         _onBufferingProgressChanged = onBufferingProgressChanged;
+        _getLanguage = getLanguage;
     }
 
     public async Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
@@ -62,13 +68,15 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         await _controlLock.WaitAsync(ct);
         try
         {
-            var title = SoapParser.ExtractMediaTitle(metadataXml, originalUrl);
+            var lang = CurrentLanguage;
+            var title = SoapParser.ExtractMediaTitle(metadataXml, originalUrl, lang);
+            var prepMsg = ZencastStrings.StatusPreparingTitle(lang, title);
             _logs.Info("TizenPlayer", $"Loading '{title}' via local proxy: {originalUrl}");
             TryKeepScreenOn(false);
             NotifyVideoActive(false);
             NotifyLoading(true, title, originalUrl);
-            NotifyStatus($"正在准备播放《{title}》…");
-            NotifyState(PlaybackTransportState.Transitioning, $"正在准备播放《{title}》…");
+            NotifyStatus(prepMsg, isError: false);
+            NotifyState(PlaybackTransportState.Transitioning, prepMsg);
 
             await RunOnUiThreadAsync(async () =>
             {
@@ -100,7 +108,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    var (friendly, code) = PlaybackCopy.FormatFriendlyError(ex.Message);
+                    var errLang = CurrentLanguage;
+                    var (friendly, code) = PlaybackCopy.FormatFriendlyError(ex.Message, errLang);
                     lock (_lock)
                     {
                         _lastError = ex.Message;
@@ -108,7 +117,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                     }
                     _logs.Error("TizenPlayer", $"PrepareAsync failed: {ex.Message}");
                     NotifyLoading(false, null, null);
-                    NotifyStatus($"播放失败：{friendly}（{code}）");
+                    NotifyStatus(ZencastStrings.StatusPlaybackFailed(errLang, friendly, code), isError: true);
                     NotifyState(PlaybackTransportState.Stopped, friendly);
                     throw;
                 }
@@ -118,9 +127,11 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                     _state = PlaybackTransportState.Stopped;
                 }
 
+                var readyLang = CurrentLanguage;
+                var readyMsg = ZencastStrings.StatusReadyTitle(readyLang, title);
                 _logs.Info("TizenPlayer", "Prepared successfully");
-                NotifyStatus($"《{title}》已就绪，马上开演…");
-                NotifyState(PlaybackTransportState.Stopped, $"《{title}》已就绪，马上开演…");
+                NotifyStatus(readyMsg, isError: false);
+                NotifyState(PlaybackTransportState.Stopped, readyMsg);
             });
         }
         finally
@@ -146,12 +157,13 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                         _state = PlaybackTransportState.Playing;
                     }
 
+                    var playingText = ZencastStrings.StatusPlaying(CurrentLanguage);
                     _logs.Info("TizenPlayer", "Playback started");
                     NotifyLoading(false, null, null);
                     TryKeepScreenOn(true);
                     NotifyVideoActive(true);
-                    NotifyStatus("正在播放");
-                    NotifyState(PlaybackTransportState.Playing, "正在播放");
+                    NotifyStatus(playingText, isError: false);
+                    NotifyState(PlaybackTransportState.Playing, playingText);
                 }
 
                 return Task.CompletedTask;
@@ -178,9 +190,10 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                         _state = PlaybackTransportState.PausedPlayback;
                     }
 
+                    var pausedText = ZencastStrings.StatusPaused(CurrentLanguage);
                     _logs.Info("TizenPlayer", "Playback paused");
-                    NotifyStatus("已暂停");
-                    NotifyState(PlaybackTransportState.PausedPlayback, "已暂停");
+                    NotifyStatus(pausedText, isError: false);
+                    NotifyState(PlaybackTransportState.PausedPlayback, pausedText);
                 }
 
                 return Task.CompletedTask;
@@ -211,12 +224,13 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                     _state = PlaybackTransportState.Stopped;
                 }
 
+                var stoppedText = ZencastStrings.StatusStoppedStandby(CurrentLanguage);
                 _logs.Info("TizenPlayer", "Playback stopped");
                 NotifyLoading(false, null, null);
                 TryKeepScreenOn(false);
                 NotifyVideoActive(false);
-                NotifyStatus("待机中：等待手机或浏览器投屏");
-                NotifyState(PlaybackTransportState.Stopped, "待机中：等待手机或浏览器投屏");
+                NotifyStatus(stoppedText, isError: false);
+                NotifyState(PlaybackTransportState.Stopped, stoppedText);
                 return Task.CompletedTask;
             });
         }
@@ -362,19 +376,21 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             {
                 _state = PlaybackTransportState.Stopped;
             }
+            var completedText = ZencastStrings.StatusCompleted(CurrentLanguage);
             _logs.Info("TizenPlayer", "Playback completed");
             NotifyLoading(false, null, null);
             TryKeepScreenOn(false);
             NotifyVideoActive(false);
-            NotifyStatus("播放完成，待机中");
-            NotifyState(PlaybackTransportState.Stopped, "播放完成，待机中");
+            NotifyStatus(completedText, isError: false);
+            NotifyState(PlaybackTransportState.Stopped, completedText);
             PlaybackCompleted?.Invoke(this, EventArgs.Empty);
         };
 
         player.ErrorOccurred += (_, e) =>
         {
             var msg = $"{e.Error}";
-            var (friendly, code) = PlaybackCopy.FormatFriendlyError(msg);
+            var lang = CurrentLanguage;
+            var (friendly, code) = PlaybackCopy.FormatFriendlyError(msg, lang);
             lock (_lock)
             {
                 _lastError = msg;
@@ -384,7 +400,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             NotifyLoading(false, null, null);
             TryKeepScreenOn(false);
             NotifyVideoActive(false);
-            NotifyStatus($"播放失败：{friendly}（{code}）");
+            NotifyStatus(ZencastStrings.StatusPlaybackFailed(lang, friendly, code), isError: true);
             NotifyState(PlaybackTransportState.Stopped, friendly);
         };
 
@@ -436,7 +452,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         return tcs.Task;
     }
 
-    private void NotifyStatus(string status) => _onStatusChanged?.Invoke(status);
+    private void NotifyStatus(string status, bool isError) => _onStatusChanged?.Invoke(status, isError);
     private void NotifyVideoActive(bool active) => _onVideoActiveChanged?.Invoke(active);
     private void NotifyState(PlaybackTransportState state, string? message) => _onPlaybackStateChanged?.Invoke(state, message);
     private void NotifyLoading(bool isLoading, string? title, string? originalUrl) => _onLoadingChanged?.Invoke(isLoading, title, originalUrl);

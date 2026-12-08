@@ -3,6 +3,7 @@ name: Build & Test Zencast
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -36,6 +37,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify manifest version matches release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          MANIFEST_VERSION=$(grep -oE 'version="[^"]+"' src/Zencast.TizenApp/tizen-manifest.xml | head -n1 | sed -E 's/version="([^"]+)"/\1/')
+          echo "Tag version: ${TAG_VERSION}, Manifest version: ${MANIFEST_VERSION}"
+          if [ "${TAG_VERSION}" != "${MANIFEST_VERSION}" ]; then
+            echo "::error::tizen-manifest.xml version (${MANIFEST_VERSION}) does not match tag (${TAG_VERSION})"
+            exit 1
+          fi
+
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -56,3 +68,32 @@ jobs:
           name: zencast-tizen-tpk
           path: src/Zencast.TizenApp/bin/Release/**/*.tpk
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [ core-and-desktop, tizen-tpk ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download TPK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: zencast-tizen-tpk
+          path: dist
+
+      - name: Flatten TPK files and generate SHA256SUMS
+        run: |
+          find dist -mindepth 2 -type f -name "*.tpk" -exec mv {} dist/ \;
+          find dist -mindepth 1 -type d -empty -delete
+          (cd dist && sha256sum *.tpk > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tpk
+            dist/SHA256SUMS.txt

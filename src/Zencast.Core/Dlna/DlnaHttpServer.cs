@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Zencast.Core.Internal;
+using Zencast.Core.Localization;
 using Zencast.Core.Logging;
 using Zencast.Core.Player;
 using Zencast.Core.Proxy;
@@ -24,7 +25,7 @@ public sealed class DlnaHttpServer : IDisposable
     private readonly MediaProxyHandler _proxy;
     private readonly CastLogStore _logs;
     private readonly Func<string, CancellationToken, Task>? _onRenameAsync;
-    private readonly Func<bool?, bool?, CancellationToken, Task>? _onDisplaySettingsChangedAsync;
+    private readonly Func<bool?, bool?, string?, CancellationToken, Task>? _onDisplaySettingsChangedAsync;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _nextLock = new();
 
@@ -44,7 +45,7 @@ public sealed class DlnaHttpServer : IDisposable
         MediaProxyHandler proxy,
         CastLogStore logs,
         Func<string, CancellationToken, Task>? onRenameAsync = null,
-        Func<bool?, bool?, CancellationToken, Task>? onDisplaySettingsChangedAsync = null)
+        Func<bool?, bool?, string?, CancellationToken, Task>? onDisplaySettingsChangedAsync = null)
     {
         _options = options;
         _advertiseIp = advertiseIp;
@@ -133,13 +134,16 @@ public sealed class DlnaHttpServer : IDisposable
 
                 if (request.Method == "GET" && string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase))
                 {
+                    var lang = ResolveWebLanguage(request);
                     var health = SimpleJson.SerializeHealthPayload(
                         _options.FriendlyName,
                         BaseUrl,
                         _player.GetPlaybackInfo(),
                         _proxy.CurrentBytesPerSecond,
                         _options.ShowNetworkSpeed,
-                        _options.HumorousBuffering);
+                        _options.HumorousBuffering,
+                        _options.Language,
+                        lang);
                     await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", health, ct);
                     return;
                 }
@@ -171,14 +175,16 @@ public sealed class DlnaHttpServer : IDisposable
 
                 if (request.Method == "GET" && string.Equals(path, "/logs", StringComparison.OrdinalIgnoreCase))
                 {
-                    var html = _logs.RenderHtml(_options.FriendlyName, BaseUrl);
+                    var lang = ResolveWebLanguage(request);
+                    var html = _logs.RenderHtml(_options.FriendlyName, BaseUrl, lang);
                     await WriteResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct);
                     return;
                 }
 
                 if (request.Method == "GET" && string.Equals(path, "/api/logs", StringComparison.OrdinalIgnoreCase))
                 {
-                    var json = _logs.RenderJson(_player.GetPlaybackInfo());
+                    var lang = ResolveWebLanguage(request);
+                    var json = _logs.RenderJson(_player.GetPlaybackInfo(), lang);
                     await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", json, ct);
                     return;
                 }
@@ -511,14 +517,16 @@ public sealed class DlnaHttpServer : IDisposable
 
     private async Task HandleSettingsPostAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
     {
+        var reqLang = ResolveWebLanguage(request);
         var hasName = SimpleJson.TryExtractStringProperty(request.Body, "friendlyName", out var rawName);
         var hasShowSpeed = SimpleJson.TryExtractBoolProperty(request.Body, "showNetworkSpeed", out var showSpeed);
         var hasHumor = SimpleJson.TryExtractBoolProperty(request.Body, "humorousBuffering", out var humorous);
+        var hasLanguage = SimpleJson.TryExtractStringProperty(request.Body, "language", out var rawLanguage);
 
-        if (!hasName && !hasShowSpeed && !hasHumor)
+        if (!hasName && !hasShowSpeed && !hasHumor && !hasLanguage)
         {
             await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
-                "{\"ok\":false,\"error\":\"缺少有效的设置字段\"}", ct);
+                "{\"ok\":false,\"error\":" + SimpleJson.Escape(ZencastStrings.ApiNoValidSettingsField(reqLang)) + "}", ct);
             return;
         }
 
@@ -527,7 +535,7 @@ public sealed class DlnaHttpServer : IDisposable
             if (string.IsNullOrWhiteSpace(rawName))
             {
                 await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
-                    "{\"ok\":false,\"error\":\"设备名称不能为空\"}", ct);
+                    "{\"ok\":false,\"error\":" + SimpleJson.Escape(ZencastStrings.ApiDeviceNameEmpty(reqLang)) + "}", ct);
                 return;
             }
 
@@ -548,39 +556,45 @@ public sealed class DlnaHttpServer : IDisposable
             }
         }
 
-        if (hasShowSpeed || hasHumor)
+        if (hasShowSpeed || hasHumor || hasLanguage)
         {
             bool? speedOpt = hasShowSpeed ? showSpeed : null;
             bool? humorOpt = hasHumor ? humorous : null;
+            string? langOpt = hasLanguage ? LanguageHelper.NormalizePreference(rawLanguage) : null;
 
             if (_onDisplaySettingsChangedAsync is not null)
             {
-                await _onDisplaySettingsChangedAsync(speedOpt, humorOpt, ct);
+                await _onDisplaySettingsChangedAsync(speedOpt, humorOpt, langOpt, ct);
             }
             else
             {
                 if (speedOpt.HasValue) _options.ShowNetworkSpeed = speedOpt.Value;
                 if (humorOpt.HasValue) _options.HumorousBuffering = humorOpt.Value;
+                if (langOpt is not null) _options.Language = langOpt;
                 _logs.Info(
                     "Settings",
-                    $"Display settings -> ShowNetworkSpeed={_options.ShowNetworkSpeed}, HumorousBuffering={_options.HumorousBuffering}");
+                    $"Display settings -> ShowNetworkSpeed={_options.ShowNetworkSpeed}, HumorousBuffering={_options.HumorousBuffering}, Language={_options.Language}");
             }
         }
 
+        var resolvedAfter = ResolveWebLanguage(request);
         var resp =
             "{\"ok\":true,\"friendlyName\":" + SimpleJson.Escape(_options.FriendlyName) +
             ",\"showNetworkSpeed\":" + (_options.ShowNetworkSpeed ? "true" : "false") +
-            ",\"humorousBuffering\":" + (_options.HumorousBuffering ? "true" : "false") + "}";
+            ",\"humorousBuffering\":" + (_options.HumorousBuffering ? "true" : "false") +
+            ",\"language\":" + SimpleJson.Escape(LanguageHelper.NormalizePreference(_options.Language)) +
+            ",\"resolvedLanguage\":" + SimpleJson.Escape(LanguageHelper.ToCode(resolvedAfter)) + "}";
         await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", resp, ct);
     }
 
     private async Task HandleControlPostAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
     {
+        var reqLang = ResolveWebLanguage(request);
         if (!SimpleJson.TryExtractStringProperty(request.Body, "action", out var action) ||
             string.IsNullOrWhiteSpace(action))
         {
             await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
-                "{\"ok\":false,\"error\":\"Missing action\"}", ct);
+                "{\"ok\":false,\"error\":" + SimpleJson.Escape(ZencastStrings.ApiMissingAction(reqLang)) + "}", ct);
             return;
         }
 
@@ -607,7 +621,7 @@ public sealed class DlnaHttpServer : IDisposable
             }
             default:
                 await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
-                    "{\"ok\":false,\"error\":\"Unsupported action\"}", ct);
+                    "{\"ok\":false,\"error\":" + SimpleJson.Escape(ZencastStrings.ApiUnsupportedAction(reqLang)) + "}", ct);
                 return;
         }
 
@@ -616,6 +630,7 @@ public sealed class DlnaHttpServer : IDisposable
 
     private async Task HandleCastPageAsync(NetworkStream stream, HttpRequestData request, CancellationToken ct)
     {
+        var lang = ResolveWebLanguage(request);
         if (request.Method == "POST")
         {
             string? url = null;
@@ -627,7 +642,7 @@ public sealed class DlnaHttpServer : IDisposable
             if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
             {
                 await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
-                    "{\"ok\":false,\"error\":\"Invalid URL\"}", ct);
+                    "{\"ok\":false,\"error\":" + SimpleJson.Escape(ZencastStrings.ApiInvalidUrl(lang)) + "}", ct);
                 return;
             }
 
@@ -642,27 +657,111 @@ public sealed class DlnaHttpServer : IDisposable
         }
 
         var safeName = WebUtility.HtmlEncode(_options.FriendlyName);
+        var htmlLang = ZencastStrings.HtmlLang(lang);
+        var pageTitleSuffix = WebUtility.HtmlEncode(ZencastStrings.CastPageTitleSuffix(lang));
+        var headingSuffix = WebUtility.HtmlEncode(ZencastStrings.CastHeadingSuffix(lang));
+        var headingSuffixJs = SimpleJson.Escape(" · " + ZencastStrings.CastHeadingSuffix(lang));
+        var langParam = LanguageHelper.ToCode(lang);
+        var logsLinkText = WebUtility.HtmlEncode(ZencastStrings.CastLiveLogsLink(lang));
+        var playbackTitle = WebUtility.HtmlEncode(ZencastStrings.CastPlaybackSectionTitle(lang));
+        var fetchingStatus = WebUtility.HtmlEncode(ZencastStrings.CastFetchingStatus(lang));
+        var speedInitial = WebUtility.HtmlEncode(ZencastStrings.CastSpeedInitial(lang));
+        var playBtn = WebUtility.HtmlEncode(ZencastStrings.CastPlayBtn(lang));
+        var pauseBtn = WebUtility.HtmlEncode(ZencastStrings.CastPauseBtn(lang));
+        var stopBtn = WebUtility.HtmlEncode(ZencastStrings.CastStopBtn(lang));
+
+        var settingsTitle = WebUtility.HtmlEncode(ZencastStrings.CastDisplaySettingsTitle(lang));
+        var showSpeedTitle = WebUtility.HtmlEncode(ZencastStrings.CastShowSpeedTitle(lang));
+        var showSpeedDesc = WebUtility.HtmlEncode(ZencastStrings.CastShowSpeedDesc(lang));
+        var humorTitle = WebUtility.HtmlEncode(ZencastStrings.CastHumorTitle(lang));
+        var humorDesc = WebUtility.HtmlEncode(ZencastStrings.CastHumorDesc(lang));
+        var languageTitle = WebUtility.HtmlEncode(ZencastStrings.CastLanguageTitle(lang));
+        var languageDesc = WebUtility.HtmlEncode(ZencastStrings.CastLanguageDesc(lang));
+        var langAutoLabel = WebUtility.HtmlEncode(ZencastStrings.CastLanguageAutoOption(lang));
+        var langZhLabel = WebUtility.HtmlEncode(ZencastStrings.CastLanguageZhOption());
+        var langEnLabel = WebUtility.HtmlEncode(ZencastStrings.CastLanguageEnOption());
+
+        var prefLang = LanguageHelper.NormalizePreference(_options.Language);
+        var selAuto = prefLang == LanguageHelper.AutoCode ? "selected" : "";
+        var selZh = prefLang == LanguageHelper.ZhCnCode ? "selected" : "";
+        var selEn = prefLang == LanguageHelper.EnCode ? "selected" : "";
+
+        var pushTitle = WebUtility.HtmlEncode(ZencastStrings.CastManualPushTitle(lang));
+        var pushDesc = WebUtility.HtmlEncode(ZencastStrings.CastManualPushDesc(lang));
+        var urlPlaceholder = WebUtility.HtmlEncode(ZencastStrings.CastUrlPlaceholder(lang));
+        var pushBtn = WebUtility.HtmlEncode(ZencastStrings.CastPushButton(lang));
+
+        var nameTitle = WebUtility.HtmlEncode(ZencastStrings.CastDeviceNameTitle(lang));
+        var nameDesc = WebUtility.HtmlEncode(ZencastStrings.CastDeviceNameDesc(lang));
+        var saveNameBtn = WebUtility.HtmlEncode(ZencastStrings.CastSaveNameButton(lang));
+
         var showSpeedChecked = _options.ShowNetworkSpeed ? "checked" : "";
         var humorousChecked = _options.HumorousBuffering ? "checked" : "";
+
+        var jsDict = lang == AppLanguage.ZhCn
+            ? """
+              const I18N = {
+                standby: '待机中',
+                speedPrefix: '当前代理网速：',
+                tvOverlay: '电视浮窗：',
+                on: '已开启',
+                off: '已关闭',
+                savedPrefix: '已保存：实时网速',
+                humorPart: '，轻幽默文案',
+                saveFailed: '保存失败: ',
+                netErr: '保存失败，请检查网络',
+                cmdSent: '指令已发送',
+                failedPrefix: '失败: ',
+                invalidUrl: '请输入有效 URL',
+                pushing: '正在推送...',
+                pushed: '已推送播放！',
+                nameEmpty: '名称不能为空',
+                nameSaved: '已保存并刷新局域网发现名称',
+                langSaved: '语言设置已更新，正在刷新...'
+              };
+              """
+            : """
+              const I18N = {
+                standby: 'Standby',
+                speedPrefix: 'Proxy speed: ',
+                tvOverlay: 'TV badge: ',
+                on: 'On',
+                off: 'Off',
+                savedPrefix: 'Saved: Speed badge ',
+                humorPart: ', playful prompts ',
+                saveFailed: 'Save failed: ',
+                netErr: 'Save failed, check network',
+                cmdSent: 'Command sent',
+                failedPrefix: 'Failed: ',
+                invalidUrl: 'Please enter a valid URL',
+                pushing: 'Pushing stream...',
+                pushed: 'Cast started!',
+                nameEmpty: 'Device name cannot be empty',
+                nameSaved: 'Saved and announced on LAN',
+                langSaved: 'Language updated, refreshing...'
+              };
+              """;
+
         var html = $$"""
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{htmlLang}}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{{safeName}} - 电视遥控与控制台</title>
+  <title>{{safeName}} - {{pageTitleSuffix}}</title>
   <style>
     :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     * { box-sizing: border-box; }
     body { margin: 0; background: #090e18; color: #e6edf3; padding: 20px; max-width: 760px; margin-inline: auto; }
     .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
     h1 { font-size: 20px; margin: 0; color: #fff; }
-    .links { font-size: 13px; display: flex; gap: 14px; }
+    .links { font-size: 13px; display: flex; gap: 14px; align-items: center; }
     a { color: #38bdf8; text-decoration: none; }
     .card { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
     .card h2 { font-size: 15px; margin: 0 0 10px; color: #93c5fd; font-weight: 600; }
     .sub { color: #8b949e; font-size: 13px; margin: 0 0 10px; }
-    input[type="text"], input[type="url"] { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30363d; background: #0d1117; color: #fff; font-size: 14px; margin-bottom: 10px; }
+    input[type="text"], input[type="url"], select { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30363d; background: #0d1117; color: #fff; font-size: 14px; margin-bottom: 10px; }
+    select { width: auto; min-width: 210px; margin-bottom: 0; padding: 8px 10px; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; }
     button { background: #0284c7; color: #fff; border: none; border-radius: 10px; padding: 10px 15px; font-size: 14px; cursor: pointer; font-weight: 500; }
     button.sec { background: #1e293b; border: 1px solid #334155; }
@@ -685,33 +784,34 @@ public sealed class DlnaHttpServer : IDisposable
 </head>
 <body>
   <div class="top">
-    <h1 id="titleHeading">{{safeName}} · 电视控制台</h1>
+    <h1 id="titleHeading">{{safeName}} · {{headingSuffix}}</h1>
     <div class="links">
-      <a href="/logs">实时日志 (/logs)</a>
+      <a href="/logs?lang={{langParam}}">{{logsLinkText}}</a>
       <a href="/description.xml">UPnP XML</a>
+      <span><a href="/cast?lang=zh-CN">中文</a> / <a href="/cast?lang=en">EN</a></span>
     </div>
   </div>
 
   <div class="card">
-    <h2>当前播放与远程播控</h2>
-    <div class="status-line" id="nowPlaying">正在获取电视播放状态...</div>
-    <div class="speed-line" id="speedLine">当前代理网速：--</div>
+    <h2>{{playbackTitle}}</h2>
+    <div class="status-line" id="nowPlaying">{{fetchingStatus}}</div>
+    <div class="speed-line" id="speedLine">{{speedInitial}}</div>
     <div class="row">
       <button class="sec" onclick="ctrl('seek_rel', -10)">⏪ -10s</button>
-      <button onclick="ctrl('play')">▶ 播放</button>
-      <button class="sec" onclick="ctrl('pause')">⏸ 暂停</button>
-      <button class="danger" onclick="ctrl('stop')">⏹ 停止</button>
+      <button onclick="ctrl('play')">{{playBtn}}</button>
+      <button class="sec" onclick="ctrl('pause')">{{pauseBtn}}</button>
+      <button class="danger" onclick="ctrl('stop')">{{stopBtn}}</button>
       <button class="sec" onclick="ctrl('seek_rel', 10)">+10s ⏩</button>
     </div>
     <div class="msg" id="ctrlMsg"></div>
   </div>
 
   <div class="card">
-    <h2>电视显示设置</h2>
+    <h2>{{settingsTitle}}</h2>
     <div class="toggle-row">
       <div>
-        <div class="toggle-title">播放与缓冲时显示实时网速</div>
-        <div class="toggle-desc">在电视右上角和缓冲提示中显示当前实时下载速度</div>
+        <div class="toggle-title">{{showSpeedTitle}}</div>
+        <div class="toggle-desc">{{showSpeedDesc}}</div>
       </div>
       <label class="switch">
         <input id="toggleSpeed" type="checkbox" {{showSpeedChecked}} onchange="saveDisplaySettings()" />
@@ -720,49 +820,65 @@ public sealed class DlnaHttpServer : IDisposable
     </div>
     <div class="toggle-row">
       <div>
-        <div class="toggle-title">缓冲时显示客厅轻幽默文案</div>
-        <div class="toggle-desc">关闭后切换为极简加载提示，适合严肃或办公场合</div>
+        <div class="toggle-title">{{humorTitle}}</div>
+        <div class="toggle-desc">{{humorDesc}}</div>
       </div>
       <label class="switch">
         <input id="toggleHumor" type="checkbox" {{humorousChecked}} onchange="saveDisplaySettings()" />
         <span class="slider"></span>
       </label>
     </div>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-title">{{languageTitle}}</div>
+        <div class="toggle-desc">{{languageDesc}}</div>
+      </div>
+      <select id="langSelect" onchange="saveLanguageSetting()">
+        <option value="auto" {{selAuto}}>{{langAutoLabel}}</option>
+        <option value="zh-CN" {{selZh}}>{{langZhLabel}}</option>
+        <option value="en" {{selEn}}>{{langEnLabel}}</option>
+      </select>
+    </div>
     <div class="msg" id="displayMsg"></div>
   </div>
 
   <div class="card">
-    <h2>手动推链播放</h2>
-    <p class="sub">绕过 SSDP 发现，直接通过本地防盗链代理推送视频流（支持 MP4 / M3U8）。</p>
-    <input id="url" type="url" placeholder="粘贴视频直链 (mp4 / m3u8 / B站 CDN 链接等)" />
-    <button class="green" onclick="pushCast()">推送到电视播放</button>
+    <h2>{{pushTitle}}</h2>
+    <p class="sub">{{pushDesc}}</p>
+    <input id="url" type="url" placeholder="{{urlPlaceholder}}" />
+    <button class="green" onclick="pushCast()">{{pushBtn}}</button>
     <div class="msg" id="castMsg"></div>
   </div>
 
   <div class="card">
-    <h2>电视投屏名称设置</h2>
-    <p class="sub">修改手机 App 投屏列表里显示的电视名称，保存后立即广播并持久化。</p>
+    <h2>{{nameTitle}}</h2>
+    <p class="sub">{{nameDesc}}</p>
     <input id="deviceName" type="text" maxlength="48" value="{{safeName}}" />
-    <button class="sec" onclick="saveName()">保存设备名称</button>
+    <button class="sec" onclick="saveName()">{{saveNameBtn}}</button>
     <div class="msg" id="nameMsg"></div>
   </div>
 
   <script>
+    {{jsDict}}
+    const TITLE_SUFFIX = {{headingSuffixJs}};
     let savingDisplay = false;
     async function refreshStatus() {
       try {
-        const res = await fetch('/health', { cache: 'no-store' });
+        const res = await fetch('/health?lang={{langParam}}', { cache: 'no-store' });
         const d = await res.json();
         const pb = d.playback || {};
         document.getElementById('nowPlaying').textContent =
-          `[${pb.state || 'Idle'}] ${pb.title || '待机中'} (${(pb.position || '').slice(0,8)} / ${(pb.duration || '').slice(0,8)})`;
+          `[${pb.state || 'Idle'}] ${pb.title || I18N.standby} (${(pb.position || '').slice(0,8)} / ${(pb.duration || '').slice(0,8)})`;
         const spd = d.speedText || '0 KB/s';
         const showOnTv = d.settings && d.settings.showNetworkSpeed;
         document.getElementById('speedLine').textContent =
-          `当前代理网速：${spd}（电视浮窗：${showOnTv ? '已开启' : '已关闭'}）`;
+          `${I18N.speedPrefix}${spd} (${I18N.tvOverlay}${showOnTv ? I18N.on : I18N.off})`;
         if (!savingDisplay && d.settings) {
           document.getElementById('toggleSpeed').checked = !!d.settings.showNetworkSpeed;
           document.getElementById('toggleHumor').checked = !!d.settings.humorousBuffering;
+          if (d.settings.language) {
+            document.getElementById('langSelect').value = d.settings.language;
+          }
         }
       } catch {}
     }
@@ -772,61 +888,84 @@ public sealed class DlnaHttpServer : IDisposable
       const humorousBuffering = document.getElementById('toggleHumor').checked;
       savingDisplay = true;
       try {
-        const res = await fetch('/api/settings', {
+        const res = await fetch('/api/settings?lang={{langParam}}', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ showNetworkSpeed, humorousBuffering })
         });
         const d = await res.json();
         msg.textContent = d.ok
-          ? `已保存：实时网速${d.showNetworkSpeed ? '开启' : '关闭'}，轻幽默文案${d.humorousBuffering ? '开启' : '关闭'}`
-          : ('保存失败: ' + d.error);
+          ? `${I18N.savedPrefix}${d.showNetworkSpeed ? I18N.on : I18N.off}${I18N.humorPart}${d.humorousBuffering ? I18N.on : I18N.off}`
+          : (I18N.saveFailed + d.error);
       } catch (e) {
-        msg.textContent = '保存失败，请检查网络';
+        msg.textContent = I18N.netErr;
+      } finally {
+        savingDisplay = false;
+      }
+    }
+    async function saveLanguageSetting() {
+      const msg = document.getElementById('displayMsg');
+      const language = document.getElementById('langSelect').value;
+      savingDisplay = true;
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ language })
+        });
+        const d = await res.json();
+        if (d.ok) {
+          msg.textContent = I18N.langSaved;
+          window.location.href = '/cast';
+        } else {
+          msg.textContent = I18N.saveFailed + d.error;
+        }
+      } catch (e) {
+        msg.textContent = I18N.netErr;
       } finally {
         savingDisplay = false;
       }
     }
     async function ctrl(action, deltaSeconds) {
       const msg = document.getElementById('ctrlMsg');
-      const res = await fetch('/api/control', {
+      const res = await fetch('/api/control?lang={{langParam}}', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, deltaSeconds: deltaSeconds || 0 })
       });
       const d = await res.json();
-      msg.textContent = d.ok ? '指令已发送' : ('失败: ' + d.error);
+      msg.textContent = d.ok ? I18N.cmdSent : (I18N.failedPrefix + d.error);
       setTimeout(refreshStatus, 300);
     }
     async function pushCast() {
       const url = document.getElementById('url').value.trim();
       const msg = document.getElementById('castMsg');
-      if (!url) { msg.textContent = '请输入有效 URL'; return; }
-      msg.textContent = '正在推送...';
-      const res = await fetch('/cast', {
+      if (!url) { msg.textContent = I18N.invalidUrl; return; }
+      msg.textContent = I18N.pushing;
+      const res = await fetch('/cast?lang={{langParam}}', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
       });
       const data = await res.json();
-      msg.textContent = data.ok ? '已推送播放！' : ('失败: ' + data.error);
+      msg.textContent = data.ok ? I18N.pushed : (I18N.failedPrefix + data.error);
       setTimeout(refreshStatus, 300);
     }
     async function saveName() {
       const name = document.getElementById('deviceName').value.trim();
       const msg = document.getElementById('nameMsg');
-      if (!name) { msg.textContent = '名称不能为空'; return; }
-      const res = await fetch('/api/settings', {
+      if (!name) { msg.textContent = I18N.nameEmpty; return; }
+      const res = await fetch('/api/settings?lang={{langParam}}', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ friendlyName: name })
       });
       const d = await res.json();
       if (d.ok) {
-        document.getElementById('titleHeading').textContent = d.friendlyName + ' · 电视控制台';
-        msg.textContent = '已保存并刷新局域网发现名称';
+        document.getElementById('titleHeading').textContent = d.friendlyName + TITLE_SUFFIX;
+        msg.textContent = I18N.nameSaved;
       } else {
-        msg.textContent = '保存失败: ' + d.error;
+        msg.textContent = I18N.saveFailed + d.error;
       }
     }
     refreshStatus();
@@ -836,6 +975,48 @@ public sealed class DlnaHttpServer : IDisposable
 </html>
 """;
         await WriteResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct);
+    }
+
+    private AppLanguage ResolveWebLanguage(HttpRequestData request)
+    {
+        var queryLang = ExtractQueryParameter(request.Target, "lang");
+        if (LanguageHelper.TryParseExplicit(queryLang, out var explicitQueryLang))
+        {
+            return explicitQueryLang;
+        }
+
+        request.Headers.TryGetValue("Accept-Language", out var acceptLanguage);
+        return LanguageHelper.ResolveFromAcceptLanguage(acceptLanguage, _options.Language);
+    }
+
+    private static string? ExtractQueryParameter(string target, string key)
+    {
+        var qIndex = target.IndexOf('?');
+        if (qIndex < 0 || qIndex >= target.Length - 1)
+        {
+            return null;
+        }
+
+        var query = target.Substring(qIndex + 1);
+        var pairs = query.Split('&');
+        foreach (var pair in pairs)
+        {
+            var eqIndex = pair.IndexOf('=');
+            var rawKey = eqIndex >= 0 ? pair.Substring(0, eqIndex) : pair;
+            if (!string.Equals(Uri.UnescapeDataString(rawKey), key, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (eqIndex < 0 || eqIndex >= pair.Length - 1)
+            {
+                return string.Empty;
+            }
+
+            return Uri.UnescapeDataString(pair.Substring(eqIndex + 1).Replace('+', ' '));
+        }
+
+        return null;
     }
 
     private static Task WriteSoapOkAsync(
