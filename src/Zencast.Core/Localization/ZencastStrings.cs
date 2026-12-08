@@ -460,4 +460,8 @@ public static class ZencastStrings
     public static string SettingsFooterHints(AppLanguage lang) => lang == AppLanguage.ZhCn
         ? "[▲ / ▼] 选择   [◀ / ▶ / OK] 切换或编辑   [返回] 关闭设置"
         : "[▲ / ▼] Select   [◀ / ▶ / OK] Change / Edit   [Back] Close";
+
+    public static string DirectLanBadge(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "⚡ 局域网直连"
+        : "⚡ LAN Direct";
 }

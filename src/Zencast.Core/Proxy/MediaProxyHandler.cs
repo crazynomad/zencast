@@ -42,6 +42,143 @@ public sealed class MediaProxyHandler : IDisposable
     public static string BuildLocalProxyUrl(int port, string targetUrl) =>
         $"http://127.0.0.1:{port}{BuildProxyPath(targetUrl)}";
 
+    public static string ResolvePlaybackUrl(int port, string targetUrl, out bool isDirect)
+    {
+        if (ShouldBypassProxy(targetUrl))
+        {
+            isDirect = true;
+            return targetUrl;
+        }
+
+        isDirect = false;
+        return BuildLocalProxyUrl(port, targetUrl);
+    }
+
+    public static bool ShouldBypassProxy(string? targetUrl)
+    {
+        if (string.IsNullOrWhiteSpace(targetUrl) ||
+            !Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return false;
+        }
+
+        if (M3u8Rewriter.IsM3u8Url(uri))
+        {
+            return false;
+        }
+
+        if (!IsPrivateLanHost(uri.Host))
+        {
+            return false;
+        }
+
+        if (CdnHeaderRules.TryGetMatchedRuleHeaders(uri, out _))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsPrivateLanHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        var trimmed = host!.Trim();
+        if (trimmed.StartsWith("[", StringComparison.Ordinal) &&
+            trimmed.EndsWith("]", StringComparison.Ordinal) &&
+            trimmed.Length >= 2)
+        {
+            trimmed = trimmed.Substring(1, trimmed.Length - 2);
+        }
+
+        if (IPAddress.TryParse(trimmed, out var ip))
+        {
+            if (IPAddress.IsLoopback(ip))
+            {
+                return false;
+            }
+
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                return IsPrivateIpv4Bytes(ip.GetAddressBytes());
+            }
+
+            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                var bytes = ip.GetAddressBytes();
+                if (IsIpv4MappedIpv6(bytes))
+                {
+                    var v4 = new[] { bytes[12], bytes[13], bytes[14], bytes[15] };
+                    var mappedIp = new IPAddress(v4);
+                    return !IPAddress.IsLoopback(mappedIp) && IsPrivateIpv4Bytes(v4);
+                }
+
+                // Link-local fe80::/10 or ULA fc00::/7
+                return ip.IsIPv6LinkLocal || (bytes.Length == 16 && (bytes[0] & 0xFE) == 0xFC);
+            }
+
+            return false;
+        }
+
+        if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return trimmed.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPrivateIpv4Bytes(byte[] b)
+    {
+        if (b.Length != 4)
+        {
+            return false;
+        }
+
+        // 10.0.0.0/8
+        if (b[0] == 10) return true;
+        // 172.16.0.0/12
+        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+        // 192.168.0.0/16
+        if (b[0] == 192 && b[1] == 168) return true;
+        // 169.254.0.0/16 (link-local)
+        if (b[0] == 169 && b[1] == 254) return true;
+
+        return false;
+    }
+
+    private static bool IsIpv4MappedIpv6(byte[] bytes)
+    {
+        if (bytes.Length != 16)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            if (bytes[i] != 0)
+            {
+                return false;
+            }
+        }
+
+        return bytes[10] == 0xFF && bytes[11] == 0xFF;
+    }
+
     public static bool TryExtractTargetUrl(string requestTarget, out string targetUrl)
     {
         targetUrl = string.Empty;

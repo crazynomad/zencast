@@ -123,7 +123,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             var lang = CurrentLanguage;
             var title = SoapParser.ExtractMediaTitle(metadataXml, originalUrl, lang);
             var prepMsg = ZencastStrings.StatusPreparingTitle(lang, title);
-            _logs.Info("TizenPlayer", $"Loading '{title}' via local proxy: {originalUrl}");
+            var via = string.Equals(playbackUrl, originalUrl, StringComparison.Ordinal) ? "direct LAN" : "local proxy";
+            _logs.Info("TizenPlayer", $"Loading '{title}' via {via}: {originalUrl}");
 
             var wasPhoto = ClearPhotoModeState();
             if (wasPhoto)

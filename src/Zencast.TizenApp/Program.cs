@@ -926,15 +926,32 @@ internal sealed class Program : NUIApplication
         }
     }
 
+    private bool IsCurrentMediaDirectLan()
+    {
+        var activeUri = _isLoading ? _loadingOriginalUrl : _player?.GetPlaybackInfo().CurrentUri;
+        return MediaProxyHandler.ShouldBypassProxy(activeUri);
+    }
+
     private void UpdateSpeedBadgeUi()
     {
         var bps = _receiver?.CurrentBytesPerSecond ?? 0.0;
-        _speedBadge?.Update(TransferSpeedMeter.FormatSpeed(bps), bps > 0);
+        if (bps <= 0 && IsCurrentMediaDirectLan())
+        {
+            _speedBadge?.Update(ZencastStrings.DirectLanBadge(ResolveActiveLanguage()), activeTransfer: true, isDirect: true);
+            return;
+        }
+
+        _speedBadge?.Update(TransferSpeedMeter.FormatSpeed(bps), bps > 0, isDirect: false);
     }
 
     private string GetFormattedSpeed()
     {
         var bps = _receiver?.CurrentBytesPerSecond ?? 0.0;
+        if (bps <= 0 && IsCurrentMediaDirectLan())
+        {
+            return ZencastStrings.DirectLanBadge(ResolveActiveLanguage());
+        }
+
         return TransferSpeedMeter.FormatSpeed(bps);
     }
 

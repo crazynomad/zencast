@@ -26,15 +26,15 @@ internal sealed class SpeedBadgeView
 
         Root = new View
         {
-            Position = Pos(1650, 44),
-            Size = Sz(210, 44),
+            Position = Pos(1624, 44),
+            Size = Sz(236, 44),
             BackgroundColor = new Color(0.04f, 0.06f, 0.11f, 0.62f)
         };
 
         Root.Add(new View
         {
             Position = Pos(0, 0),
-            Size = Sz(210, 2),
+            Size = Sz(236, 2),
             BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.65f)
         });
 
@@ -53,17 +53,17 @@ internal sealed class SpeedBadgeView
             HorizontalAlignment = HorizontalAlignment.End,
             VerticalAlignment = VerticalAlignment.Center,
             Position = Pos(32, 4),
-            Size = Sz(162, 36)
+            Size = Sz(188, 36)
         };
         Root.Add(_label);
 
         Root.Hide();
     }
 
-    public void Update(string speedText, bool activeTransfer)
+    public void Update(string speedText, bool activeTransfer, bool isDirect = false)
     {
-        _label.Text = $"↓ {speedText}";
-        _dot.BackgroundColor = activeTransfer
+        _label.Text = isDirect ? speedText : $"↓ {speedText}";
+        _dot.BackgroundColor = activeTransfer || isDirect
             ? new Color(0.24f, 0.85f, 0.58f, 1.0f)
             : new Color(0.55f, 0.65f, 0.78f, 0.85f);
     }

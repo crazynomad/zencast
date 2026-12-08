@@ -126,13 +126,22 @@ internal static class SimpleJson
         AppLanguage resolvedLanguage = AppLanguage.En)
     {
         var roundedSpeed = speedBytesPerSec > 0 ? (long)Math.Round(speedBytesPerSec) : 0L;
+        var isDirectLan = playback is not null
+                          && playback.State != PlaybackTransportState.NoMediaPresent
+                          && playback.State != PlaybackTransportState.Stopped
+                          && MediaProxyHandler.ShouldBypassProxy(playback.CurrentUri);
+        var speedText = isDirectLan && speedBytesPerSec <= 0
+            ? ZencastStrings.DirectLanBadge(resolvedLanguage)
+            : TransferSpeedMeter.FormatSpeed(speedBytesPerSec);
+
         var sb = new StringBuilder(384);
         sb.Append('{');
         sb.Append("\"status\":\"ok\",");
         sb.Append("\"device\":").Append(Escape(device)).Append(',');
         sb.Append("\"baseUrl\":").Append(Escape(baseUrl)).Append(',');
+        sb.Append("\"directLan\":").Append(isDirectLan ? "true" : "false").Append(',');
         sb.Append("\"speedBytesPerSec\":").Append(roundedSpeed.ToString(CultureInfo.InvariantCulture)).Append(',');
-        sb.Append("\"speedText\":").Append(Escape(TransferSpeedMeter.FormatSpeed(speedBytesPerSec))).Append(',');
+        sb.Append("\"speedText\":").Append(Escape(speedText)).Append(',');
         sb.Append("\"settings\":{");
         sb.Append("\"showNetworkSpeed\":").Append(showNetworkSpeed ? "true" : "false").Append(',');
         sb.Append("\"humorousBuffering\":").Append(humorousBuffering ? "true" : "false").Append(',');

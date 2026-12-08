@@ -213,7 +213,7 @@ internal sealed class BufferingOverlayView
 
         if (showSpeed && !string.IsNullOrWhiteSpace(speedText))
         {
-            _initialSpeedLabel.Text = $"↓ {speedText}";
+            _initialSpeedLabel.Text = FormatSpeedDisplay(speedText!);
             _initialSpeedLabel.Show();
         }
         else
@@ -255,7 +255,7 @@ internal sealed class BufferingOverlayView
 
         if (showSpeed && !string.IsNullOrWhiteSpace(speedText))
         {
-            _rebufferingSpeedLabel.Text = $"↓ {speedText}";
+            _rebufferingSpeedLabel.Text = FormatSpeedDisplay(speedText!);
             _rebufferingSpeedLabel.Show();
         }
         else
@@ -267,6 +267,9 @@ internal sealed class BufferingOverlayView
         _rebufferingPill.Show();
         Root.Show();
     }
+
+    private static string FormatSpeedDisplay(string speedText) =>
+        speedText.StartsWith("⚡", StringComparison.Ordinal) ? speedText : $"↓ {speedText}";
 
     public void HideRebuffering()
     {

@@ -299,8 +299,9 @@ public sealed class DlnaHttpServer : IDisposable
                 }
                 else
                 {
-                    var playbackUrl = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, rawUri);
-                    _logs.Info("AVTransport", $"SetAVTransportURI -> {rawUri}");
+                    var playbackUrl = MediaProxyHandler.ResolvePlaybackUrl(BoundPort, rawUri, out var isDirect);
+                    var mode = isDirect ? "direct" : "proxy";
+                    _logs.Info("AVTransport", $"SetAVTransportURI -> {rawUri} (mode={mode})");
                     if (!string.IsNullOrWhiteSpace(metadata))
                     {
                         var preview = metadata!.Length > 240 ? metadata.Substring(0, 240) + "..." : metadata;
@@ -646,9 +647,10 @@ public sealed class DlnaHttpServer : IDisposable
                 return;
             }
 
-            var proxied = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, url!);
-            _logs.Info("ManualCast", $"Web push -> {url}");
-            await _player.LoadAsync(proxied, url!, null, ct);
+            var playbackUrl = MediaProxyHandler.ResolvePlaybackUrl(BoundPort, url!, out var isDirect);
+            var mode = isDirect ? "direct" : "proxy";
+            _logs.Info("ManualCast", $"Web push -> {url} (mode={mode})");
+            await _player.LoadAsync(playbackUrl, url!, null, ct);
             await _player.PlayAsync(ct);
 
             await WriteResponseAsync(stream, 200, "OK", "application/json; charset=utf-8",
@@ -1367,8 +1369,9 @@ public sealed class DlnaHttpServer : IDisposable
         {
             try
             {
-                var playbackUrl = MediaProxyHandler.BuildLocalProxyUrl(BoundPort, nextUri);
-                _logs.Info("AVTransport", $"Auto-advancing SetNextAVTransportURI -> {nextUri}");
+                var playbackUrl = MediaProxyHandler.ResolvePlaybackUrl(BoundPort, nextUri, out var isDirect);
+                var mode = isDirect ? "direct" : "proxy";
+                _logs.Info("AVTransport", $"Auto-advancing SetNextAVTransportURI -> {nextUri} (mode={mode})");
                 await _player.LoadAsync(playbackUrl, nextUri, string.IsNullOrEmpty(nextMetadata) ? null : nextMetadata, token);
                 await _player.PlayAsync(token);
             }
