@@ -335,4 +335,89 @@ public static class ZencastStrings
     public static string PhotoTooLargeError(AppLanguage lang) => lang == AppLanguage.ZhCn
         ? "图片体积超过 25 MB 上限"
         : "Image exceeds 25 MB limit";
+
+    // --- Minimal StandbyView & SettingsOverlayView ---
+    public static string StandbyMinimalBadgeReady(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "● 已就绪"
+        : "● Ready";
+
+    public static string StandbyMinimalBadgeConsoleOnly(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "● 仅控制台可用"
+        : "● Console Only";
+
+    public static string StandbyMinimalPrompt(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "打开手机视频或相册 App，点击「TV 投屏」选择此设备"
+        : "Open a video or photo app on your phone, tap Cast, and select this TV";
+
+    public static string StandbyMinimalSettingsHint(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "按 [OK / ▲ / 菜单] 打开设置与调试   ·   [返回] 退出"
+        : "Press [OK / ▲ / Menu] for Settings & Debug   ·   [Back] Exit";
+
+    public static string SettingsTitle(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "设置与调试"
+        : "Settings & Debug";
+
+    public static string SettingsSubtitle(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "使用遥控器方向键切换配置，或扫码在手机上操作"
+        : "Use remote arrows to configure, or scan QR on your phone";
+
+    public static string SettingsRowDeviceName(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "投屏设备名称"
+        : "Cast Device Name";
+
+    public static string SettingsRowDeviceNameHint(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "[◀ / ▶] 切换房间预设   ·   [OK] 呼出键盘自由输入"
+        : "[◀ / ▶] Cycle presets   ·   [OK] Edit with keyboard";
+
+    public static string SettingsRowDeviceNameEditingHint(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "输入完成后按确定保存，按 [返回] 取消编辑"
+        : "Confirm on keyboard to save, or press [Back] to cancel";
+
+    public static string SettingsRowShowSpeed(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "实时网速浮窗"
+        : "Real-Time Speed Badge";
+
+    public static string SettingsRowShowSpeedHint(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "播放与缓冲时在右上角显示当前代理下载速度"
+        : "Show live proxy download speed during playback & buffering";
+
+    public static string SettingsRowHumor(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "客厅轻幽默缓冲文案"
+        : "Playful Buffering Prompts";
+
+    public static string SettingsRowHumorHint(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "关闭后切换为极简加载提示"
+        : "Turn off for minimal loading prompts";
+
+    public static string SettingsRowLanguage(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "界面语言 / Language"
+        : "Interface Language";
+
+    public static string SettingsRowLanguageHint(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "自动跟随电视系统语言，或固定为中文 / English"
+        : "Follow TV system locale automatically, or pin 中文 / English";
+
+    public static string SettingsToggleValue(AppLanguage lang, bool enabled) => lang == AppLanguage.ZhCn
+        ? (enabled ? "已开启" : "已关闭")
+        : (enabled ? "On" : "Off");
+
+    public static string SettingsLanguageValue(AppLanguage lang, string prefCode)
+    {
+        var norm = LanguageHelper.NormalizePreference(prefCode);
+        if (norm == LanguageHelper.ZhCnCode) return "简体中文";
+        if (norm == LanguageHelper.EnCode) return "English";
+        return lang == AppLanguage.ZhCn ? "自动 (跟随系统)" : "Auto (System)";
+    }
+
+    public static string SettingsDebugTitle(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "扫码控制台与诊断"
+        : "Phone Console & Diagnostics";
+
+    public static string SettingsDebugSubtitle(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "手机改名 · 远程播控 · 手动推链 · 实时日志"
+        : "Phone Rename · Remote · Push URL · Logs";
+
+    public static string SettingsFooterHints(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "[▲ / ▼] 选择   [◀ / ▶ / OK] 切换或编辑   [返回] 关闭设置"
+        : "[▲ / ▼] Select   [◀ / ▶ / OK] Change / Edit   [Back] Close";
 }

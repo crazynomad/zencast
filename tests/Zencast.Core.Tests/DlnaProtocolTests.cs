@@ -903,6 +903,23 @@ https://cdn.example.com/seg2.ts?a=1&b=2
         Assert.Equal((1080, 810), MediaImageInspector.ComputeFittedBox(4032, 3024, 270, 1920, 1080));
     }
 
+    [Fact]
+    public void DeviceNamePresets_CyclesNamesAndLanguagesCorrectly()
+    {
+        Assert.Equal("客厅三星电视", DeviceNamePresets.CycleName("Zencast Samsung TV", 1, AppLanguage.ZhCn));
+        Assert.Equal("影音室三星电视", DeviceNamePresets.CycleName("Zencast Samsung TV", -1, AppLanguage.ZhCn));
+        Assert.Equal("Zencast Samsung TV", DeviceNamePresets.CycleName("影音室三星电视", 1, AppLanguage.ZhCn));
+
+        Assert.Equal("Living Room TV", DeviceNamePresets.CycleName("Zencast Samsung TV", 1, AppLanguage.En));
+        Assert.Equal("Zencast Samsung TV", DeviceNamePresets.CycleName("My Custom TV", 1, AppLanguage.En));
+        Assert.Equal("Home Theater TV", DeviceNamePresets.CycleName("My Custom TV", -1, AppLanguage.En));
+
+        Assert.Equal("zh-CN", DeviceNamePresets.CycleLanguage("auto", 1));
+        Assert.Equal("en", DeviceNamePresets.CycleLanguage("zh-CN", 1));
+        Assert.Equal("auto", DeviceNamePresets.CycleLanguage("en", 1));
+        Assert.Equal("en", DeviceNamePresets.CycleLanguage("auto", -1));
+    }
+
     private static byte[] BuildSyntheticJpeg(int width, int height, bool littleEndian, ushort orientation)
     {
         using var ms = new MemoryStream();

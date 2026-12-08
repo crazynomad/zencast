@@ -22,7 +22,7 @@ An open-source, ad-free **DLNA / UPnP MediaRenderer** for **Samsung Tizen OS Sma
 - **Bilingual UI (English & Simplified Chinese)**
   - Automatically detects the TV's system language (`SystemSettings.LocaleLanguage`) on Tizen and `Accept-Language` in the web console, with manual override (`Auto / English / 简体中文`) persisted across restarts.
 - **10-Foot Living-Room UI & Remote Control**
-  - **Standby Screen + QR Web Console**: Displays the cast name, 3-step guide, LAN/SSDP status, and a locally generated `/cast` QR code.
+  - **Minimalist Standby Screen + Secondary Settings & Debug Overlay**: Clean hero screen displaying only the TV device name, ready badge, and cast prompt; press `OK / ▲ / Menu` on the remote to open the overlay with remote-controllable device name (room presets via `◀ / ▶` or native TV keyboard via `OK`), real-time speed badge, buffering copy style, UI language, plus the `/cast` QR code and LAN/SSDP diagnostics.
   - **Playback OSD & Screen Wake Lock**: Auto-switches to hardware-accelerated full-screen video (`Tizen.Multimedia.Player`) and supports TV remote `OK` (Play/Pause), `◀ / ▶` (Seek ±10s with debounce preview), `▲ / ▼` (OSD bar), `Info / 0` (toggle real-time speed badge), and `Back` (stop to standby, press again to exit).
   - **Living-Room Buffering Prompts & Speed Badge**: Shows source platform badges, playful or minimal loading prompts, mid-playback rebuffering progress, and an optional top-right live download speed badge.
 - **Zero-Setup Web Console & Live Diagnostics**

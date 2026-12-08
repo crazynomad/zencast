@@ -26,6 +26,7 @@ internal sealed class Program : NUIApplication
     private TizenPlayerBackend? _player;
     private ZencastReceiver? _receiver;
     private StandbyView? _standbyView;
+    private SettingsOverlayView? _settingsView;
     private PhotoOverlayView? _photoView;
     private PlayerOsdView? _osdView;
     private BufferingOverlayView? _bufferingView;
@@ -41,6 +42,7 @@ internal sealed class Program : NUIApplication
 
     private bool _isVideoActive;
     private bool _isPhotoActive;
+    private string _deviceName = DefaultDeviceName;
     private bool _showNetworkSpeed = true;
     private bool _humorousBuffering = true;
     private string _languagePreference = LanguageHelper.AutoCode;
@@ -74,6 +76,7 @@ internal sealed class Program : NUIApplication
         window.KeyEvent += OnWindowKeyEvent;
 
         var (initialName, showSpeed, humorous, langPref) = LoadPersistedSettings();
+        _deviceName = initialName;
         _showNetworkSpeed = showSpeed;
         _humorousBuffering = humorous;
         _languagePreference = langPref;
@@ -86,12 +89,25 @@ internal sealed class Program : NUIApplication
         _osdView = new PlayerOsdView(window.Size, activeLang);
         _bufferingView = new BufferingOverlayView(window.Size, activeLang);
         _speedBadge = new SpeedBadgeView(window.Size);
+        _settingsView = new SettingsOverlayView(
+            window.Size,
+            activeLang,
+            initialName,
+            _showNetworkSpeed,
+            _humorousBuffering,
+            _languagePreference,
+            newName => { _ = _receiver?.UpdateFriendlyNameAsync(newName, CancellationToken.None); },
+            (speedOpt, humorOpt, langOpt) =>
+            {
+                _ = _receiver?.UpdateDisplaySettingsAsync(speedOpt, humorOpt, langOpt, CancellationToken.None);
+            });
 
         window.Add(_standbyView.Root);
         window.Add(_photoView.Root);
         window.Add(_osdView.Root);
         window.Add(_bufferingView.Root);
         window.Add(_speedBadge.Root);
+        window.Add(_settingsView.Root);
 
         _player = new TizenPlayerBackend(
             window,
@@ -161,6 +177,7 @@ internal sealed class Program : NUIApplication
     {
         var activeLang = ResolveActiveLanguage();
         _standbyView?.ApplyLanguage(activeLang);
+        _settingsView?.ApplyLanguage(activeLang);
         _photoView?.ApplyLanguage(activeLang);
         _osdView?.ApplyLanguage(activeLang);
         _bufferingView?.ApplyLanguage(activeLang);
@@ -259,19 +276,26 @@ internal sealed class Program : NUIApplication
 
     private void OnFriendlyNameChanged(string newName)
     {
+        _deviceName = newName;
         PersistSettings(newName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
-        PostToUi(() => _standbyView?.UpdateDeviceName(newName));
+        PostToUi(() =>
+        {
+            _standbyView?.UpdateDeviceName(newName);
+            _settingsView?.SyncState(_deviceName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
+        });
     }
 
     private void OnDisplaySettingsChanged(CastOptions options)
     {
+        _deviceName = options.FriendlyName;
         _showNetworkSpeed = options.ShowNetworkSpeed;
         _humorousBuffering = options.HumorousBuffering;
         _languagePreference = LanguageHelper.NormalizePreference(options.Language);
-        PersistSettings(options.FriendlyName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
+        PersistSettings(_deviceName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
 
         PostToUi(() =>
         {
+            _settingsView?.SyncState(_deviceName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
             ApplyLanguageToViews();
             SyncSpeedBadgeState();
         });
@@ -288,7 +312,8 @@ internal sealed class Program : NUIApplication
             var qrPath = GenerateQrCodeFile(_receiver.CastPageUrl);
             PostToUi(() =>
             {
-                _standbyView?.UpdateNetworkInfo(
+                _standbyView?.UpdateNetworkStatus(_receiver.SsdpActive);
+                _settingsView?.UpdateNetworkInfo(
                     _receiver.ResolvedIp,
                     _receiver.SsdpActive,
                     _receiver.LogsUrl,
@@ -330,6 +355,51 @@ internal sealed class Program : NUIApplication
     private void OnWindowKeyEvent(object? sender, Window.KeyEventArgs e)
     {
         if (e.Key.State != Key.StateType.Down || _player is null) return;
+
+        if (_settingsView is { IsVisible: true })
+        {
+            if (_settingsView.IsEditingName)
+            {
+                if (e.Key.KeyPressedName == "XF86Back" || e.Key.KeyPressedName == "Escape")
+                {
+                    _settingsView.CancelNameEdit();
+                }
+                return;
+            }
+
+            switch (e.Key.KeyPressedName)
+            {
+                case "Up":
+                    _settingsView.MoveSelection(-1);
+                    break;
+
+                case "Down":
+                    _settingsView.MoveSelection(1);
+                    break;
+
+                case "Left":
+                    _settingsView.HandleLeftRight(-1);
+                    break;
+
+                case "Right":
+                    _settingsView.HandleLeftRight(1);
+                    break;
+
+                case "Return":
+                case "Enter":
+                    _settingsView.HandleOk();
+                    break;
+
+                case "XF86Back":
+                case "Escape":
+                case "XF86Menu":
+                case "Menu":
+                case "XF86Tools":
+                    _settingsView.Hide();
+                    break;
+            }
+            return;
+        }
 
         if (_isPhotoActive)
         {
@@ -377,12 +447,32 @@ internal sealed class Program : NUIApplication
         {
             case "Return":
             case "Enter":
+                if (_isVideoActive)
+                {
+                    _ = _player.TogglePlayPauseAsync(CancellationToken.None);
+                    ShowOsdTransient();
+                }
+                else
+                {
+                    _settingsView?.Show(_deviceName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
+                }
+                break;
+
             case "XF86AudioPlayPause":
             case "XF86PlayBack":
                 if (_isVideoActive)
                 {
                     _ = _player.TogglePlayPauseAsync(CancellationToken.None);
                     ShowOsdTransient();
+                }
+                break;
+
+            case "XF86Menu":
+            case "Menu":
+            case "XF86Tools":
+                if (!_isVideoActive)
+                {
+                    _settingsView?.Show(_deviceName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
                 }
                 break;
 
@@ -423,6 +513,16 @@ internal sealed class Program : NUIApplication
                 break;
 
             case "Up":
+                if (_isVideoActive)
+                {
+                    ShowOsdTransient();
+                }
+                else
+                {
+                    _settingsView?.Show(_deviceName, _showNetworkSpeed, _humorousBuffering, _languagePreference);
+                }
+                break;
+
             case "Down":
                 if (_isVideoActive)
                 {
@@ -575,6 +675,7 @@ internal sealed class Program : NUIApplication
 
             _isPhotoActive = true;
             _isVideoActive = false;
+            _settingsView?.Hide();
             HideOsd();
             SyncSpeedBadgeState();
             _bufferingView?.HideAll();
@@ -601,6 +702,7 @@ internal sealed class Program : NUIApplication
             if (active)
             {
                 _isPhotoActive = false;
+                _settingsView?.Hide();
                 _photoInfoAutoHideTimer?.Dispose();
                 _photoInfoAutoHideTimer = null;
                 _photoView?.Hide();
@@ -866,6 +968,7 @@ internal sealed class Program : NUIApplication
             _localeSubscribed = false;
         }
 
+        _settingsView?.Hide();
         HideOsd();
         _photoInfoAutoHideTimer?.Dispose();
         _photoInfoAutoHideTimer = null;

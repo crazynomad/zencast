@@ -6,33 +6,22 @@ using Zencast.Core.Localization;
 namespace Zencast.TizenApp.Ui;
 
 /// <summary>
-/// 10-foot living-room standby view showing device discovery info, QR code, and remote shortcuts.
+/// Minimalist 10-foot living-room standby screen focused on device name, ready status, and cast prompt.
+/// Technical QR console, LAN IP, SSDP diagnostics, and settings live inside SettingsOverlayView.
 /// </summary>
 internal sealed class StandbyView
 {
     private readonly float _sx;
     private readonly float _sy;
-    private readonly TextLabel _subtitleLabel;
     private readonly TextLabel _badgeLabel;
-    private readonly TextLabel _devicePromptLabel;
     private readonly TextLabel _deviceNameLabel;
-    private readonly TextLabel _stepsHeaderLabel;
-    private readonly TextLabel _stepsBodyLabel;
-    private readonly TextLabel _networkLabel;
+    private readonly TextLabel _promptLabel;
     private readonly TextLabel _statusLabel;
-    private readonly TextLabel _qrTitleLabel;
-    private readonly TextLabel _qrSubtitleLabel;
-    private readonly TextLabel _qrUrlLabel;
-    private readonly TextLabel _qrFooterLabel;
-    private readonly TextLabel _remoteFooterLabel;
-    private readonly ImageView _qrImage;
+    private readonly TextLabel _settingsHintLabel;
 
     private AppLanguage _language;
-    private bool _hasNetworkInfo;
-    private string _lastIp = string.Empty;
+    private bool _hasNetworkStatus;
     private bool _lastSsdpActive;
-    private string _lastLogsUrl = string.Empty;
-    private bool _hasQrUrl;
     private bool _hasCustomStatus;
 
     public View Root { get; }
@@ -49,10 +38,10 @@ internal sealed class StandbyView
         {
             WidthResizePolicy = ResizePolicyType.FillToParent,
             HeightResizePolicy = ResizePolicyType.FillToParent,
-            BackgroundColor = new Color(0.035f, 0.055f, 0.095f, 1.0f)
+            BackgroundColor = new Color(0.032f, 0.050f, 0.088f, 1.0f)
         };
 
-        // Top subtle accent bar
+        // Top subtle accent hairline
         Root.Add(new View
         {
             Position = Pos(0, 0),
@@ -60,30 +49,21 @@ internal sealed class StandbyView
             BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.85f)
         });
 
-        // Header left: Brand
+        // Header left: understated brand mark
         Root.Add(new TextLabel("ZENCAST")
         {
-            TextColor = new Color(0.22f, 0.74f, 0.97f, 1.0f),
-            PointSize = Pt(28),
-            Position = Pos(96, 62),
-            Size = Sz(260, 46)
+            TextColor = new Color(0.22f, 0.74f, 0.97f, 0.90f),
+            PointSize = Pt(26),
+            Position = Pos(96, 58),
+            Size = Sz(260, 44)
         });
 
-        _subtitleLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.65f, 0.73f, 0.84f, 1.0f),
-            PointSize = Pt(20),
-            Position = Pos(330, 66),
-            Size = Sz(1090, 42)
-        };
-        Root.Add(_subtitleLabel);
-
-        // Header right: Status pill
+        // Header right: Ready status pill
         var badgeBg = new View
         {
-            Position = Pos(1460, 56),
-            Size = Sz(364, 52),
-            BackgroundColor = new Color(0.08f, 0.17f, 0.27f, 1.0f)
+            Position = Pos(1524, 52),
+            Size = Sz(300, 48),
+            BackgroundColor = new Color(0.075f, 0.145f, 0.235f, 1.0f)
         };
         _badgeLabel = new TextLabel("")
         {
@@ -92,185 +72,65 @@ internal sealed class StandbyView
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Position = Pos(0, 0),
-            Size = Sz(364, 52)
+            Size = Sz(300, 48)
         };
         badgeBg.Add(_badgeLabel);
         Root.Add(badgeBg);
 
-        // Left Card: Device name & connection guide
-        var leftCard = new View
-        {
-            Position = Pos(96, 148),
-            Size = Sz(1140, 760),
-            BackgroundColor = new Color(0.07f, 0.10f, 0.165f, 1.0f)
-        };
-        leftCard.Add(new View
-        {
-            Position = Pos(0, 0),
-            Size = Sz(1140, 4),
-            BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.55f)
-        });
-
-        _devicePromptLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.58f, 0.68f, 0.80f, 1.0f),
-            PointSize = Pt(21),
-            Position = Pos(52, 42),
-            Size = Sz(1036, 36)
-        };
-        leftCard.Add(_devicePromptLabel);
-
+        // Center hero: prominent device name
         _deviceNameLabel = new TextLabel(initialDeviceName)
         {
             TextColor = Color.White,
-            PointSize = Pt(52),
-            Position = Pos(52, 88),
-            Size = Sz(1030, 86)
+            PointSize = Pt(76),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Position = Pos(160, 320),
+            Size = Sz(1600, 130)
         };
-        leftCard.Add(_deviceNameLabel);
+        Root.Add(_deviceNameLabel);
 
-        // Divider
-        leftCard.Add(new View
+        // Short centered accent divider
+        Root.Add(new View
         {
-            Position = Pos(52, 194),
-            Size = Sz(1036, 2),
-            BackgroundColor = new Color(0.16f, 0.22f, 0.32f, 1.0f)
+            Position = Pos(880, 476),
+            Size = Sz(160, 3),
+            BackgroundColor = new Color(0.22f, 0.74f, 0.97f, 0.65f)
         });
 
-        // 3-step guide
-        _stepsHeaderLabel = new TextLabel("")
+        // Single clear casting prompt
+        _promptLabel = new TextLabel("")
         {
-            TextColor = new Color(0.42f, 0.78f, 0.98f, 1.0f),
-            PointSize = Pt(23),
-            Position = Pos(52, 220),
-            Size = Sz(980, 38)
-        };
-        leftCard.Add(_stepsHeaderLabel);
-
-        _stepsBodyLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.86f, 0.90f, 0.96f, 1.0f),
-            PointSize = Pt(21),
+            TextColor = new Color(0.78f, 0.85f, 0.94f, 1.0f),
+            PointSize = Pt(28),
             MultiLine = true,
-            Position = Pos(52, 272),
-            Size = Sz(1036, 160)
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Position = Pos(200, 514),
+            Size = Sz(1520, 96)
         };
-        leftCard.Add(_stepsBodyLabel);
+        Root.Add(_promptLabel);
 
-        // Network & Diagnostics box
-        var netBox = new View
-        {
-            Position = Pos(52, 444),
-            Size = Sz(1036, 178),
-            BackgroundColor = new Color(0.045f, 0.068f, 0.115f, 1.0f)
-        };
-        _networkLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.70f, 0.80f, 0.92f, 1.0f),
-            PointSize = Pt(20),
-            MultiLine = true,
-            Position = Pos(26, 20),
-            Size = Sz(984, 140)
-        };
-        netBox.Add(_networkLabel);
-        leftCard.Add(netBox);
-
+        // Live playback / error status line
         _statusLabel = new TextLabel("")
         {
             TextColor = new Color(0.24f, 0.85f, 0.58f, 1.0f),
-            PointSize = Pt(25),
-            MultiLine = true,
-            Position = Pos(52, 650),
-            Size = Sz(1036, 84)
-        };
-        leftCard.Add(_statusLabel);
-
-        Root.Add(leftCard);
-
-        // Right Card: Scan QR for web console / manual cast / rename
-        var rightCard = new View
-        {
-            Position = Pos(1272, 148),
-            Size = Sz(552, 760),
-            BackgroundColor = new Color(0.07f, 0.10f, 0.165f, 1.0f)
-        };
-        rightCard.Add(new View
-        {
-            Position = Pos(0, 0),
-            Size = Sz(552, 4),
-            BackgroundColor = new Color(0.20f, 0.83f, 0.60f, 0.65f)
-        });
-
-        _qrTitleLabel = new TextLabel("")
-        {
-            TextColor = Color.White,
-            PointSize = Pt(28),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Position = Pos(32, 42),
-            Size = Sz(488, 48)
-        };
-        rightCard.Add(_qrTitleLabel);
-
-        _qrSubtitleLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.62f, 0.72f, 0.84f, 1.0f),
-            PointSize = Pt(17),
+            PointSize = Pt(23),
             MultiLine = true,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Position = Pos(24, 96),
-            Size = Sz(504, 48)
+            Position = Pos(240, 650),
+            Size = Sz(1440, 84)
         };
-        rightCard.Add(_qrSubtitleLabel);
+        Root.Add(_statusLabel);
 
-        // White quiet-zone backing for sharp QR contrast
-        var qrBackdrop = new View
-        {
-            Position = Pos(86, 160),
-            Size = Sz(380, 380),
-            BackgroundColor = Color.White
-        };
-        _qrImage = new ImageView
-        {
-            Position = Pos(16, 16),
-            Size = Sz(348, 348)
-        };
-        qrBackdrop.Add(_qrImage);
-        rightCard.Add(qrBackdrop);
-
-        _qrUrlLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.38f, 0.80f, 0.98f, 1.0f),
-            PointSize = Pt(20),
-            MultiLine = true,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Position = Pos(32, 570),
-            Size = Sz(488, 90)
-        };
-        rightCard.Add(_qrUrlLabel);
-
-        _qrFooterLabel = new TextLabel("")
+        // Subtle footer hint to open settings overlay
+        _settingsHintLabel = new TextLabel("")
         {
             TextColor = new Color(0.50f, 0.60f, 0.72f, 1.0f),
-            PointSize = Pt(17),
-            MultiLine = true,
+            PointSize = Pt(18),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Position = Pos(32, 672),
-            Size = Sz(488, 56)
+            Position = Pos(120, 960),
+            Size = Sz(1680, 44)
         };
-        rightCard.Add(_qrFooterLabel);
-
-        Root.Add(rightCard);
-
-        // Footer shortcut hint bar
-        _remoteFooterLabel = new TextLabel("")
-        {
-            TextColor = new Color(0.55f, 0.64f, 0.76f, 1.0f),
-            PointSize = Pt(17),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Position = Pos(96, 956),
-            Size = Sz(1728, 44)
-        };
-        Root.Add(_remoteFooterLabel);
+        Root.Add(_settingsHintLabel);
 
         ApplyLanguage(initialLanguage);
     }
@@ -278,28 +138,16 @@ internal sealed class StandbyView
     public void ApplyLanguage(AppLanguage language)
     {
         _language = language;
-        _subtitleLabel.Text = ZencastStrings.StandbySubtitle(language);
-        _devicePromptLabel.Text = ZencastStrings.StandbyDeviceNamePrompt(language);
-        _stepsHeaderLabel.Text = ZencastStrings.StandbyStepsHeader(language);
-        _stepsBodyLabel.Text = ZencastStrings.StandbyStepsBody(language);
-        _qrTitleLabel.Text = ZencastStrings.StandbyQrTitle(language);
-        _qrSubtitleLabel.Text = ZencastStrings.StandbyQrSubtitle(language);
-        _qrFooterLabel.Text = ZencastStrings.StandbyQrFooter(language);
-        _remoteFooterLabel.Text = ZencastStrings.StandbyRemoteFooter(language);
+        _promptLabel.Text = ZencastStrings.StandbyMinimalPrompt(language);
+        _settingsHintLabel.Text = ZencastStrings.StandbyMinimalSettingsHint(language);
 
-        if (_hasNetworkInfo)
+        if (_hasNetworkStatus)
         {
-            ApplyNetworkBadgeAndText();
+            ApplyBadgeText();
         }
         else
         {
             _badgeLabel.Text = ZencastStrings.StandbyBadgeInitializing(language);
-            _networkLabel.Text = ZencastStrings.StandbyNetworkLoading(language);
-        }
-
-        if (!_hasQrUrl)
-        {
-            _qrUrlLabel.Text = ZencastStrings.StandbyQrGenerating(language);
         }
 
         if (!_hasCustomStatus)
@@ -313,33 +161,21 @@ internal sealed class StandbyView
         _deviceNameLabel.Text = name;
     }
 
-    public void UpdateNetworkInfo(string ip, bool ssdpActive, string logsUrl, string castUrl, string? qrImagePath)
+    public void UpdateNetworkStatus(bool ssdpActive)
     {
-        _hasNetworkInfo = true;
-        _lastIp = ip;
+        _hasNetworkStatus = true;
         _lastSsdpActive = ssdpActive;
-        _lastLogsUrl = logsUrl;
-        _hasQrUrl = true;
-
-        ApplyNetworkBadgeAndText();
-        _qrUrlLabel.Text = castUrl;
-
-        if (!string.IsNullOrEmpty(qrImagePath))
-        {
-            _qrImage.ResourceUrl = qrImagePath;
-        }
+        ApplyBadgeText();
     }
 
-    private void ApplyNetworkBadgeAndText()
+    private void ApplyBadgeText()
     {
         _badgeLabel.Text = _lastSsdpActive
-            ? ZencastStrings.StandbyBadgeSsdpActive(_language)
-            : ZencastStrings.StandbyBadgeConsoleOnly(_language);
+            ? ZencastStrings.StandbyMinimalBadgeReady(_language)
+            : ZencastStrings.StandbyMinimalBadgeConsoleOnly(_language);
         _badgeLabel.TextColor = _lastSsdpActive
             ? new Color(0.20f, 0.83f, 0.60f, 1.0f)
             : new Color(0.96f, 0.68f, 0.25f, 1.0f);
-
-        _networkLabel.Text = ZencastStrings.StandbyNetworkInfo(_language, _lastIp, _lastSsdpActive, _lastLogsUrl);
     }
 
     public void UpdateStatus(string text, bool isError = false)
