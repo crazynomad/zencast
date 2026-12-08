@@ -711,6 +711,7 @@ public sealed class DlnaHttpServer : IDisposable
                 saveFailed: '保存失败: ',
                 netErr: '保存失败，请检查网络',
                 cmdSent: '指令已发送',
+                seekingPrefix: '准备跳转 ',
                 failedPrefix: '失败: ',
                 invalidUrl: '请输入有效 URL',
                 pushing: '正在推送...',
@@ -732,6 +733,7 @@ public sealed class DlnaHttpServer : IDisposable
                 saveFailed: 'Save failed: ',
                 netErr: 'Save failed, check network',
                 cmdSent: 'Command sent',
+                seekingPrefix: 'Seeking ',
                 failedPrefix: 'Failed: ',
                 invalidUrl: 'Please enter a valid URL',
                 pushing: 'Pushing stream...',
@@ -926,7 +928,9 @@ public sealed class DlnaHttpServer : IDisposable
         savingDisplay = false;
       }
     }
-    async function ctrl(action, deltaSeconds) {
+    let pendingSeekDelta = 0;
+    let seekTimer = null;
+    async function sendCtrlRequest(action, deltaSeconds) {
       const msg = document.getElementById('ctrlMsg');
       const res = await fetch('/api/control?lang={{langParam}}', {
         method: 'POST',
@@ -936,6 +940,32 @@ public sealed class DlnaHttpServer : IDisposable
       const d = await res.json();
       msg.textContent = d.ok ? I18N.cmdSent : (I18N.failedPrefix + d.error);
       setTimeout(refreshStatus, 300);
+    }
+    async function ctrl(action, deltaSeconds) {
+      const msg = document.getElementById('ctrlMsg');
+      if (action === 'seek_rel') {
+        pendingSeekDelta += (deltaSeconds || 0);
+        const sign = pendingSeekDelta >= 0 ? '+' : '';
+        msg.textContent = `${I18N.seekingPrefix}${sign}${pendingSeekDelta}s...`;
+        if (seekTimer) clearTimeout(seekTimer);
+        seekTimer = setTimeout(() => {
+          const total = pendingSeekDelta;
+          pendingSeekDelta = 0;
+          seekTimer = null;
+          if (total !== 0) {
+            sendCtrlRequest('seek_rel', total);
+          } else {
+            msg.textContent = I18N.cmdSent;
+          }
+        }, 600);
+        return;
+      }
+      if (seekTimer) {
+        clearTimeout(seekTimer);
+        seekTimer = null;
+        pendingSeekDelta = 0;
+      }
+      await sendCtrlRequest(action, deltaSeconds);
     }
     async function pushCast() {
       const url = document.getElementById('url').value.trim();

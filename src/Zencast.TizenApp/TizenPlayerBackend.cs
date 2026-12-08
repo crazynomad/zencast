@@ -48,6 +48,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private CancellationTokenSource? _photoCts;
     private string? _lastCachedPhotoPath;
     private int _photoSeq;
+    private TimeSpan? _queuedSeekPosition;
+    private int _seekRequestVersion;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -87,6 +89,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         {
             prevPhotoCts = _photoCts;
             _photoCts = null;
+            _queuedSeekPosition = null;
+            _seekRequestVersion++;
         }
         if (prevPhotoCts is not null)
         {
@@ -451,6 +455,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         {
             ctsToCancel = _photoCts;
             _photoCts = null;
+            _queuedSeekPosition = null;
+            _seekRequestVersion++;
         }
         if (ctsToCancel is not null)
         {
@@ -512,17 +518,26 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     public async Task SeekAsync(TimeSpan position, CancellationToken ct)
     {
+        int requestVersion;
+        lock (_lock)
+        {
+            _queuedSeekPosition = position;
+            requestVersion = ++_seekRequestVersion;
+        }
+
         await _controlLock.WaitAsync(ct);
         try
         {
-            bool photoMode;
+            TimeSpan targetPosition;
             lock (_lock)
             {
-                photoMode = _isPhotoMode;
-            }
-            if (photoMode)
-            {
-                return;
+                if (_isPhotoMode || requestVersion != _seekRequestVersion || !_queuedSeekPosition.HasValue)
+                {
+                    return;
+                }
+
+                targetPosition = _queuedSeekPosition.Value;
+                _queuedSeekPosition = null;
             }
 
             await RunOnUiThreadAsync(async () =>
@@ -530,9 +545,9 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 if (_player is null) return;
                 if (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready)
                 {
-                    var ms = (int)Math.Max(0, position.TotalMilliseconds);
+                    var ms = (int)Math.Max(0, targetPosition.TotalMilliseconds);
                     await _player.SetPlayPositionAsync(ms, false);
-                    _logs.Info("TizenPlayer", $"Seeked to {position}");
+                    _logs.Info("TizenPlayer", $"Seeked to {targetPosition}");
                 }
             });
         }

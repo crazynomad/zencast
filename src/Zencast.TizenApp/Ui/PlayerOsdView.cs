@@ -56,7 +56,7 @@ internal sealed class PlayerOsdView
             TextColor = new Color(0.22f, 0.74f, 0.97f, 1.0f),
             PointSize = Pt(22),
             Position = Pos(48, 26),
-            Size = Sz(520, 38)
+            Size = Sz(860, 38)
         };
         Root.Add(_stateLabel);
 

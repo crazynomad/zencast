@@ -48,7 +48,8 @@ internal sealed class Program : NUIApplication
     private string _languagePreference = LanguageHelper.AutoCode;
     private bool _localeSubscribed;
     private PlaybackTransportState _lastTransportState = PlaybackTransportState.NoMediaPresent;
-    private TimeSpan? _pendingSeekTarget;
+    private readonly RemoteSeekAccumulator _seekAccumulator = new();
+    private readonly object _seekTimerLock = new();
     private string? _settingsFilePath;
 
     private bool _isLoading;
@@ -449,8 +450,15 @@ internal sealed class Program : NUIApplication
             case "Enter":
                 if (_isVideoActive)
                 {
-                    _ = _player.TogglePlayPauseAsync(CancellationToken.None);
-                    ShowOsdTransient();
+                    if (_seekAccumulator.HasPendingPreview)
+                    {
+                        CommitPendingSeek(null);
+                    }
+                    else
+                    {
+                        _ = _player.TogglePlayPauseAsync(CancellationToken.None);
+                        ShowOsdTransient();
+                    }
                 }
                 else
                 {
@@ -490,7 +498,7 @@ internal sealed class Program : NUIApplication
 
             case "XF86AudioStop":
             case "XF86Stop":
-                _pendingSeekTarget = null;
+                ResetSeekState();
                 _ = _player.StopAsync(CancellationToken.None);
                 break;
 
@@ -499,7 +507,7 @@ internal sealed class Program : NUIApplication
             case "XF86Rewind":
                 if (_isVideoActive)
                 {
-                    ScheduleRelativeSeek(-10);
+                    ScheduleRelativeSeek(-1);
                 }
                 break;
 
@@ -508,7 +516,7 @@ internal sealed class Program : NUIApplication
             case "XF86FastForward":
                 if (_isVideoActive)
                 {
-                    ScheduleRelativeSeek(10);
+                    ScheduleRelativeSeek(1);
                 }
                 break;
 
@@ -548,8 +556,15 @@ internal sealed class Program : NUIApplication
             case "Escape":
                 if (_isVideoActive)
                 {
-                    _pendingSeekTarget = null;
-                    _ = _player.StopAsync(CancellationToken.None);
+                    if (_seekAccumulator.HasPendingPreview)
+                    {
+                        CancelPendingSeek();
+                    }
+                    else
+                    {
+                        ResetSeekState();
+                        _ = _player.StopAsync(CancellationToken.None);
+                    }
                 }
                 else
                 {
@@ -559,34 +574,87 @@ internal sealed class Program : NUIApplication
         }
     }
 
-    private void ScheduleRelativeSeek(int deltaSeconds)
+    private void ScheduleRelativeSeek(int direction)
     {
         if (_player is null) return;
 
         var info = _player.GetPlaybackInfo();
-        var baseline = _pendingSeekTarget ?? info.Position;
-        var next = baseline + TimeSpan.FromSeconds(deltaSeconds);
-        if (next < TimeSpan.Zero) next = TimeSpan.Zero;
-        if (info.Duration > TimeSpan.Zero && next > info.Duration) next = info.Duration;
-
-        _pendingSeekTarget = next;
+        var step = _seekAccumulator.RegisterTap(direction, info.Position, info.Duration);
         var lang = ResolveActiveLanguage();
-        var formatted = FormatShort(next);
-        var label = deltaSeconds < 0
-            ? ZencastStrings.OsdSeekBackward(lang, formatted)
-            : ZencastStrings.OsdSeekForward(lang, formatted);
-        ShowOsdTransient(label, next);
+        var label = ZencastStrings.OsdSeekPreview(lang, step.TotalDelta, FormatShort(step.TargetPosition));
+        ShowOsdTransient(label, step.TargetPosition);
 
-        _seekDebounceTimer?.Dispose();
-        _seekDebounceTimer = new System.Threading.Timer(_ =>
+        var generation = step.Generation;
+        lock (_seekTimerLock)
         {
-            var target = _pendingSeekTarget;
-            _pendingSeekTarget = null;
-            if (target.HasValue && _player is not null)
-            {
-                _ = _player.SeekAsync(target.Value, CancellationToken.None);
-            }
-        }, null, 350, Timeout.Infinite);
+            _seekDebounceTimer?.Dispose();
+            _seekDebounceTimer = new System.Threading.Timer(
+                _ => CommitPendingSeek(generation),
+                null,
+                RemoteSeekAccumulator.DefaultDebounceMs,
+                Timeout.Infinite);
+        }
+    }
+
+    private void CommitPendingSeek(long? expectedGeneration)
+    {
+        if (_player is null) return;
+        if (!_seekAccumulator.TryConsumePending(expectedGeneration, out var target))
+        {
+            return;
+        }
+
+        DisposeSeekTimer();
+        _ = ExecuteCoalescedSeekAsync(target);
+    }
+
+    private async Task ExecuteCoalescedSeekAsync(TimeSpan target)
+    {
+        if (_player is null) return;
+        try
+        {
+            await _player.SeekAsync(target, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("RemoteSeek", $"Seek to {target} failed: {ex.Message}");
+        }
+        finally
+        {
+            _seekAccumulator.NotifySeekSettled(target);
+        }
+
+        if (_isVideoActive && !_seekAccumulator.HasPendingPreview)
+        {
+            ShowOsdTransient();
+        }
+    }
+
+    private void CancelPendingSeek()
+    {
+        DisposeSeekTimer();
+        if (!_seekAccumulator.CancelPending())
+        {
+            return;
+        }
+
+        var lang = ResolveActiveLanguage();
+        ShowOsdTransient(ZencastStrings.OsdSeekCancelled(lang));
+    }
+
+    private void ResetSeekState()
+    {
+        DisposeSeekTimer();
+        _seekAccumulator.ResetAll();
+    }
+
+    private void DisposeSeekTimer()
+    {
+        lock (_seekTimerLock)
+        {
+            _seekDebounceTimer?.Dispose();
+            _seekDebounceTimer = null;
+        }
     }
 
     private void OnLoadingChanged(bool isLoading, string? cleanTitle, string? originalUrl)
@@ -718,7 +786,7 @@ internal sealed class Program : NUIApplication
             }
             else
             {
-                _pendingSeekTarget = null;
+                ResetSeekState();
                 _rebufferingStartedUtc = null;
                 _lastRebufferPercent = 100;
                 HideOsd();
@@ -916,7 +984,7 @@ internal sealed class Program : NUIApplication
         {
             PostToUi(() =>
             {
-                if (_osdView is { IsVisible: true } && _player is not null && _isVideoActive && _pendingSeekTarget is null)
+                if (_osdView is { IsVisible: true } && _player is not null && _isVideoActive && !_seekAccumulator.HasActiveOrPendingSeek)
                 {
                     _osdView.Update(_player.GetPlaybackInfo());
                 }
@@ -975,7 +1043,7 @@ internal sealed class Program : NUIApplication
         StopLoadingTimers();
         _speedBadgeTimer?.Dispose();
         _speedBadgeTimer = null;
-        _seekDebounceTimer?.Dispose();
+        ResetSeekState();
 
         try
         {

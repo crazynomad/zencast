@@ -91,8 +91,8 @@ public static class ZencastStrings
         : "⏸ Paused";
 
     public static string OsdRemoteHints(AppLanguage lang) => lang == AppLanguage.ZhCn
-        ? "[OK] 播放/暂停   [◀ / ▶] 快退/快进 10 秒   [返回] 停止投屏"
-        : "[OK] Play/Pause   [◀ / ▶] Seek ±10s   [Back] Stop";
+        ? "[OK] 播放/暂停（预览时确认）   [◀ / ▶] 连按加速快退/快进   [返回] 取消/停止"
+        : "[OK] Play/Pause (Confirm Seek)   [◀ / ▶] Hold/Tap Seek   [Back] Cancel/Stop";
 
     public static string OsdSeekBackward(AppLanguage lang, string formattedPos) => lang == AppLanguage.ZhCn
         ? $"⏪ 快退至 {formattedPos}"
@@ -101,6 +101,46 @@ public static class ZencastStrings
     public static string OsdSeekForward(AppLanguage lang, string formattedPos) => lang == AppLanguage.ZhCn
         ? $"⏩ 快进至 {formattedPos}"
         : $"⏩ Forward to {formattedPos}";
+
+    public static string FormatSignedSeekDelta(TimeSpan delta)
+    {
+        var totalSeconds = (int)Math.Round(delta.TotalSeconds);
+        if (totalSeconds == 0)
+        {
+            return "0s";
+        }
+
+        var sign = totalSeconds < 0 ? "-" : "+";
+        var absSeconds = Math.Abs(totalSeconds);
+        var mins = absSeconds / 60;
+        var secs = absSeconds % 60;
+
+        if (mins == 0)
+        {
+            return $"{sign}{secs}s";
+        }
+
+        return secs == 0 ? $"{sign}{mins}m" : $"{sign}{mins}m {secs}s";
+    }
+
+    public static string OsdSeekPreview(AppLanguage lang, TimeSpan totalDelta, string formattedTarget)
+    {
+        var deltaText = FormatSignedSeekDelta(totalDelta);
+        if (totalDelta < TimeSpan.Zero)
+        {
+            return lang == AppLanguage.ZhCn
+                ? $"⏪ 快退 {deltaText} → {formattedTarget}"
+                : $"⏪ Rewind {deltaText} → {formattedTarget}";
+        }
+
+        return lang == AppLanguage.ZhCn
+            ? $"⏩ 快进 {deltaText} → {formattedTarget}"
+            : $"⏩ Forward {deltaText} → {formattedTarget}";
+    }
+
+    public static string OsdSeekCancelled(AppLanguage lang) => lang == AppLanguage.ZhCn
+        ? "已取消跳转"
+        : "Seek cancelled";
 
     public static string OsdSpeedToggled(AppLanguage lang, bool enabled) => lang == AppLanguage.ZhCn
         ? (enabled ? "● 网速显示：已开启" : "● 网速显示：已关闭")
