@@ -50,6 +50,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private int _photoSeq;
     private TimeSpan? _queuedSeekPosition;
     private int _seekRequestVersion;
+    private long _playbackEpoch;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -91,6 +92,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             _photoCts = null;
             _queuedSeekPosition = null;
             _seekRequestVersion++;
+            _playbackEpoch++;
         }
         if (prevPhotoCts is not null)
         {
@@ -143,15 +145,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 EnsurePlayer();
                 if (_player is null) return;
 
-                if (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready)
-                {
-                    _player.Stop();
-                }
-
-                if (_player.State != PlayerState.Idle)
-                {
-                    _player.Unprepare();
-                }
+                ResetPlayerToIdleOnUiThread();
 
                 lock (_lock)
                 {
@@ -218,12 +212,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             // Stop any active video cleanly before presenting photo
             await RunOnUiThreadAsync(() =>
             {
-                if (_player is not null &&
-                    (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
-                {
-                    _player.Stop();
-                    _player.Unprepare();
-                }
+                ResetPlayerToIdleOnUiThread();
                 return Task.CompletedTask;
             });
 
@@ -379,6 +368,15 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
                 if (_player.State == PlayerState.Ready || _player.State == PlayerState.Paused)
                 {
+                    try
+                    {
+                        _player.DisplaySettings.IsVisible = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logs.Warn("TizenPlayer", $"Show display surface warning: {ex.Message}");
+                    }
+
                     _player.Start();
                     lock (_lock)
                     {
@@ -458,6 +456,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             _photoCts = null;
             _queuedSeekPosition = null;
             _seekRequestVersion++;
+            _playbackEpoch++;
         }
         if (ctsToCancel is not null)
         {
@@ -476,25 +475,25 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
             await RunOnUiThreadAsync(() =>
             {
-                if (_player is not null &&
-                    (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
+                try
                 {
-                    _player.Stop();
-                    _player.Unprepare();
+                    ResetPlayerToIdleOnUiThread();
                 }
-
-                lock (_lock)
+                finally
                 {
-                    _state = PlaybackTransportState.Stopped;
-                }
+                    lock (_lock)
+                    {
+                        _state = PlaybackTransportState.Stopped;
+                    }
 
-                var stoppedText = ZencastStrings.StatusStoppedStandby(CurrentLanguage);
-                _logs.Info("TizenPlayer", "Playback stopped");
-                NotifyLoading(false, null, null);
-                TryKeepScreenOn(false);
-                NotifyVideoActive(false);
-                NotifyStatus(stoppedText, isError: false);
-                NotifyState(PlaybackTransportState.Stopped, stoppedText);
+                    var stoppedText = ZencastStrings.StatusStoppedStandby(CurrentLanguage);
+                    _logs.Info("TizenPlayer", "Playback stopped");
+                    NotifyLoading(false, null, null);
+                    TryKeepScreenOn(false);
+                    NotifyVideoActive(false);
+                    NotifyStatus(stoppedText, isError: false);
+                    NotifyState(PlaybackTransportState.Stopped, stoppedText);
+                }
                 return Task.CompletedTask;
             });
         }
@@ -688,39 +687,173 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
         player.PlaybackCompleted += (_, _) =>
         {
+            long epoch;
             lock (_lock)
             {
-                _state = PlaybackTransportState.Stopped;
+                epoch = _playbackEpoch;
             }
-            var completedText = ZencastStrings.StatusCompleted(CurrentLanguage);
-            _logs.Info("TizenPlayer", "Playback completed");
-            NotifyLoading(false, null, null);
-            TryKeepScreenOn(false);
-            NotifyVideoActive(false);
-            NotifyStatus(completedText, isError: false);
-            NotifyState(PlaybackTransportState.Stopped, completedText);
-            PlaybackCompleted?.Invoke(this, EventArgs.Empty);
+            _ = HandlePlaybackCompletedAsync(epoch);
         };
 
         player.ErrorOccurred += (_, e) =>
         {
             var msg = $"{e.Error}";
-            var lang = CurrentLanguage;
-            var (friendly, code) = PlaybackCopy.FormatFriendlyError(msg, lang);
+            long epoch;
             lock (_lock)
             {
-                _lastError = msg;
-                _state = PlaybackTransportState.Stopped;
+                epoch = _playbackEpoch;
             }
-            _logs.Error("TizenPlayer", $"Player error: {msg}");
-            NotifyLoading(false, null, null);
-            TryKeepScreenOn(false);
-            NotifyVideoActive(false);
-            NotifyStatus(ZencastStrings.StatusPlaybackFailed(lang, friendly, code), isError: true);
-            NotifyState(PlaybackTransportState.Stopped, friendly);
+            _ = HandlePlayerErrorAsync(epoch, msg);
         };
 
         _player = player;
+    }
+
+    private void ResetPlayerToIdleOnUiThread()
+    {
+        if (_player is null) return;
+
+        try
+        {
+            _player.DisplaySettings.IsVisible = false;
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"Hide display surface warning: {ex.Message}");
+        }
+
+        try
+        {
+            var st = _player.State;
+            if (st == PlayerState.Playing || st == PlayerState.Paused)
+            {
+                _player.Stop();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"Player Stop warning: {ex.Message}");
+        }
+
+        try
+        {
+            if (_player.State != PlayerState.Idle)
+            {
+                _player.Unprepare();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"Player Unprepare warning: {ex.Message}");
+        }
+    }
+
+    private async Task HandlePlaybackCompletedAsync(long eventEpoch)
+    {
+        var shouldRaiseCompleted = false;
+        try
+        {
+            await _controlLock.WaitAsync();
+            try
+            {
+                lock (_lock)
+                {
+                    if (eventEpoch != _playbackEpoch || _isPhotoMode)
+                    {
+                        return;
+                    }
+                }
+
+                await RunOnUiThreadAsync(() =>
+                {
+                    try
+                    {
+                        ResetPlayerToIdleOnUiThread();
+                    }
+                    finally
+                    {
+                        lock (_lock)
+                        {
+                            _state = PlaybackTransportState.Stopped;
+                        }
+                        var completedText = ZencastStrings.StatusCompleted(CurrentLanguage);
+                        _logs.Info("TizenPlayer", "Playback completed");
+                        NotifyLoading(false, null, null);
+                        TryKeepScreenOn(false);
+                        NotifyVideoActive(false);
+                        NotifyStatus(completedText, isError: false);
+                        NotifyState(PlaybackTransportState.Stopped, completedText);
+                    }
+                    return Task.CompletedTask;
+                });
+
+                shouldRaiseCompleted = true;
+            }
+            finally
+            {
+                _controlLock.Release();
+            }
+
+            if (shouldRaiseCompleted)
+            {
+                PlaybackCompleted?.Invoke(this, EventArgs.Empty);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"PlaybackCompleted cleanup error: {ex.Message}");
+        }
+    }
+
+    private async Task HandlePlayerErrorAsync(long eventEpoch, string msg)
+    {
+        try
+        {
+            await _controlLock.WaitAsync();
+            try
+            {
+                lock (_lock)
+                {
+                    if (eventEpoch != _playbackEpoch || _isPhotoMode)
+                    {
+                        return;
+                    }
+                }
+
+                await RunOnUiThreadAsync(() =>
+                {
+                    try
+                    {
+                        ResetPlayerToIdleOnUiThread();
+                    }
+                    finally
+                    {
+                        var lang = CurrentLanguage;
+                        var (friendly, code) = PlaybackCopy.FormatFriendlyError(msg, lang);
+                        lock (_lock)
+                        {
+                            _lastError = msg;
+                            _state = PlaybackTransportState.Stopped;
+                        }
+                        _logs.Error("TizenPlayer", $"Player error: {msg}");
+                        NotifyLoading(false, null, null);
+                        TryKeepScreenOn(false);
+                        NotifyVideoActive(false);
+                        NotifyStatus(ZencastStrings.StatusPlaybackFailed(lang, friendly, code), isError: true);
+                        NotifyState(PlaybackTransportState.Stopped, friendly);
+                    }
+                    return Task.CompletedTask;
+                });
+            }
+            finally
+            {
+                _controlLock.Release();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"ErrorOccurred cleanup error: {ex.Message}");
+        }
     }
 
     private void TryKeepScreenOn(bool enable)
@@ -791,7 +924,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
         try
         {
-            _player?.Stop();
+            ResetPlayerToIdleOnUiThread();
             _player?.Dispose();
         }
         catch

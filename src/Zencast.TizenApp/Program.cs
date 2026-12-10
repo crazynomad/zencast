@@ -20,9 +20,12 @@ namespace Zencast.TizenApp;
 internal sealed class Program : NUIApplication
 {
     private const string DefaultDeviceName = "Zencast Samsung TV";
+    private static readonly Color StandbyBackgroundColor = new(0.032f, 0.050f, 0.088f, 1.0f);
+    private static readonly Color PhotoBackgroundColor = new(0.02f, 0.025f, 0.04f, 1.0f);
 
     private readonly CastLogStore _logs = new();
     private SynchronizationContext? _uiContext;
+    private Window? _window;
     private TizenPlayerBackend? _player;
     private ZencastReceiver? _receiver;
     private StandbyView? _standbyView;
@@ -73,7 +76,8 @@ internal sealed class Program : NUIApplication
 #else
         var window = Window.Instance;
 #endif
-        window.BackgroundColor = Color.Transparent;
+        _window = window;
+        window.BackgroundColor = StandbyBackgroundColor;
         window.KeyEvent += OnWindowKeyEvent;
 
         var (initialName, showSpeed, humorous, langPref) = LoadPersistedSettings();
@@ -687,6 +691,7 @@ internal sealed class Program : NUIApplication
                 {
                     _bufferingView?.HideAll();
                 }
+                SyncScreenMode();
             }
         });
     }
@@ -734,10 +739,7 @@ internal sealed class Program : NUIApplication
                 _photoInfoAutoHideTimer?.Dispose();
                 _photoInfoAutoHideTimer = null;
                 _photoView?.Hide();
-                if (!_isVideoActive)
-                {
-                    _standbyView?.Show();
-                }
+                SyncScreenMode();
                 return;
             }
 
@@ -747,7 +749,7 @@ internal sealed class Program : NUIApplication
             HideOsd();
             SyncSpeedBadgeState();
             _bufferingView?.HideAll();
-            _standbyView?.Hide();
+            SyncScreenMode();
             _photoView?.ShowPhoto(filePath!, title ?? string.Empty, inspection);
             SchedulePhotoInfoAutoHide();
         });
@@ -780,7 +782,7 @@ internal sealed class Program : NUIApplication
                 _lastRebufferPercent = 100;
                 StopLoadingTimers();
                 _bufferingView?.HideAll();
-                _standbyView?.Hide();
+                SyncScreenMode();
                 ShowOsdTransient();
                 SyncSpeedBadgeState();
             }
@@ -796,12 +798,40 @@ internal sealed class Program : NUIApplication
                     StopLoadingTimers();
                     _bufferingView?.HideAll();
                 }
-                if (!_isPhotoActive)
-                {
-                    _standbyView?.Show();
-                }
+                SyncScreenMode();
             }
         });
+    }
+
+    private void SyncScreenMode()
+    {
+        if (_isVideoActive)
+        {
+            if (_window is not null)
+            {
+                _window.BackgroundColor = Color.Transparent;
+            }
+            _standbyView?.Hide();
+            _photoView?.Hide();
+            return;
+        }
+
+        if (_isPhotoActive)
+        {
+            if (_window is not null)
+            {
+                _window.BackgroundColor = PhotoBackgroundColor;
+            }
+            _standbyView?.Hide();
+            return;
+        }
+
+        if (_window is not null)
+        {
+            _window.BackgroundColor = StandbyBackgroundColor;
+        }
+        _photoView?.Hide();
+        _standbyView?.Show();
     }
 
     private void OnPlaybackStateChanged(PlaybackTransportState state, string? _)

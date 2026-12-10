@@ -36,6 +36,8 @@ internal sealed class StandbyView
 
         Root = new View
         {
+            Position = new Position(0, 0, 0),
+            Size = new Size(w, h, 0),
             WidthResizePolicy = ResizePolicyType.FillToParent,
             HeightResizePolicy = ResizePolicyType.FillToParent,
             BackgroundColor = new Color(0.032f, 0.050f, 0.088f, 1.0f)
@@ -187,7 +189,11 @@ internal sealed class StandbyView
             : new Color(0.24f, 0.85f, 0.58f, 1.0f);
     }
 
-    public void Show() => Root.Show();
+    public void Show()
+    {
+        Root.Opacity = 1.0f;
+        Root.Show();
+    }
     public void Hide() => Root.Hide();
 
     private Position Pos(float x, float y) => new(x * _sx, y * _sy, 0);
