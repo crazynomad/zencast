@@ -630,6 +630,34 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         }
     }
 
+    public void EnsureDisplayVisibleIfPlaying()
+    {
+        lock (_lock)
+        {
+            if (_isPhotoMode)
+            {
+                return;
+            }
+        }
+
+        if (_player is null) return;
+        var state = _player.State;
+        if (state != PlayerState.Playing && state != PlayerState.Paused)
+        {
+            return;
+        }
+
+        try
+        {
+            _player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox;
+            _player.DisplaySettings.IsVisible = true;
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"Resume display surface warning: {ex.Message}");
+        }
+    }
+
     private bool ClearPhotoModeState()
     {
         bool wasPhoto;

@@ -45,6 +45,8 @@ internal sealed class Program : NUIApplication
 
     private bool _isVideoActive;
     private bool _isPhotoActive;
+    private bool _isBackgrounded;
+    private DateTimeOffset _lastForegroundRequestUtc = DateTimeOffset.MinValue;
     private string _deviceName = DefaultDeviceName;
     private bool _showNetworkSpeed = true;
     private bool _humorousBuffering = true;
@@ -682,6 +684,7 @@ internal sealed class Program : NUIApplication
                 var copyLine = PlaybackCopy.GetInitialLoadingLine(_loadingTitle, 0, 0, _humorousBuffering, lang);
                 _bufferingView?.ShowInitialLoading(platform, _loadingTitle, copyLine, speedText, _showNetworkSpeed);
                 StartLoadingTimers();
+                BringToForegroundIfBackgrounded("loading");
             }
             else
             {
@@ -752,6 +755,7 @@ internal sealed class Program : NUIApplication
             SyncScreenMode();
             _photoView?.ShowPhoto(filePath!, title ?? string.Empty, inspection);
             SchedulePhotoInfoAutoHide();
+            BringToForegroundIfBackgrounded("photo");
         });
     }
 
@@ -783,6 +787,7 @@ internal sealed class Program : NUIApplication
                 StopLoadingTimers();
                 _bufferingView?.HideAll();
                 SyncScreenMode();
+                BringToForegroundIfBackgrounded("video_play");
                 ShowOsdTransient();
                 SyncSpeedBadgeState();
             }
@@ -1056,16 +1061,73 @@ internal sealed class Program : NUIApplication
         _uiContext.Post(_ => action(), null);
     }
 
+    private void BringToForegroundIfBackgrounded(string reason)
+    {
+        if (!_isBackgrounded)
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if ((now - _lastForegroundRequestUtc).TotalMilliseconds < 1200)
+        {
+            return;
+        }
+        _lastForegroundRequestUtc = now;
+
+        var appId = Application.Current?.ApplicationInfo?.ApplicationId;
+        if (string.IsNullOrWhiteSpace(appId))
+        {
+            appId = "org.zencast.tv";
+        }
+
+        try
+        {
+            var launchReq = new AppControl
+            {
+                Operation = AppControlOperations.Default,
+                ApplicationId = appId,
+                LaunchMode = AppControlLaunchMode.Single
+            };
+            AppControl.SendLaunchRequest(launchReq);
+            _logs.Info("Lifecycle", $"Requested foreground activation ({reason}, appId={appId})");
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Lifecycle", $"SendLaunchRequest ({reason}) failed: {ex.Message}");
+        }
+
+        try
+        {
+            _window?.Show();
+            _window?.Raise();
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Lifecycle", $"Window raise ({reason}) failed: {ex.Message}");
+        }
+    }
+
+    protected override void OnAppControlReceived(AppControlReceivedEventArgs e)
+    {
+        _logs.Info("Lifecycle", $"AppControl received (op={e?.ReceivedAppControl?.Operation ?? "unknown"})");
+        base.OnAppControlReceived(e);
+    }
+
     protected override void OnPause()
     {
+        _isBackgrounded = true;
         _logs.Info("Lifecycle", "App paused / suspended");
         base.OnPause();
     }
 
     protected override void OnResume()
     {
+        _isBackgrounded = false;
         _logs.Info("Lifecycle", "App resumed");
         base.OnResume();
+        SyncScreenMode();
+        _player?.EnsureDisplayVisibleIfPlaying();
     }
 
     protected override void OnTerminate()
