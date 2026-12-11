@@ -38,7 +38,7 @@ public static class ZencastStrings
           "2. 打开手机端 B 站、爱奇艺、腾讯视频、优酷或咪咕视频\n" +
           "3. 点击播放页右上角「TV 投屏」，选择上方设备名称"
         : "1. Connect your phone and TV to the same Wi-Fi network\n" +
-          "2. Open BubbleUPnP, VLC, Web Video Caster, Bilibili, iQIYI, or any DLNA app\n" +
+          "2. Open BubbleUPnP, Web Video Caster, Go2TV, Bilibili, iQIYI, or any DLNA app\n" +
           "3. Tap the Cast / TV button and select the device name above";
 
     public static string StandbyNetworkLoading(AppLanguage lang) => lang == AppLanguage.ZhCn

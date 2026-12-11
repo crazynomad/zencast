@@ -40,10 +40,9 @@ Samsung TVs have stunning screens, but casting from your phone often leaves you 
 | Everyday Experience | Built-in TV Casting | Commercial Cast Apps | **Zencast** |
 | :--- | :---: | :---: | :---: |
 | **100% Free & Zero Ads** | ✅ | ❌ | ✅ |
-| **Works reliably with Bilibili, iQIYI, VLC, BubbleUPnP & more** | ❌ Often fails | ⚠️ Hit or miss | ✅ |
+| **Works reliably with Bilibili, iQIYI, BubbleUPnP, Go2TV & more** | ❌ Often fails | ⚠️ Hit or miss | ✅ |
 | **Smooth seeking & automatic next-episode playback** | ❌ | ⚠️ Paid tier | ✅ |
 | **Photo casting with portrait auto-rotation** | ⚠️ Upside-down / cramped | ⚠️ Ads / Paywall | ✅ |
-| **Clean living-room screen anyone in the family can use** | ❌ | ❌ | ✅ |
 | **Works on 2019–2026+ Samsung TVs (no extra TV box needed)** | Built-in | ❌ Often removed | ✅ |
 | **No account login, no tracking** | ✅ | ❌ | ✅ |
 
@@ -52,7 +51,7 @@ Samsung TVs have stunning screens, but casting from your phone often leaves you 
 ## What You Can Do
 
 ### 🎬 Watch Videos on the Big Screen Without Ads
-Open your favorite video app (Bilibili, iQIYI, Tencent Video, Youku, Migu, Quark, BubbleUPnP, VLC, Web Video Caster, etc.), tap the **TV / Cast** button, and choose your Samsung TV. Zencast handles tricky video links behind the scenes so playback starts fast, scrubbing feels responsive, and multi-episode shows roll right into the next episode.
+Open your favorite video app (Bilibili, iQIYI, Tencent Video, Youku, Migu, Quark, BubbleUPnP, Web Video Caster, Go2TV, etc.), tap the **TV / Cast** button, and choose your Samsung TV. Zencast handles tricky video links behind the scenes so playback starts fast, scrubbing feels responsive, and multi-episode shows roll right into the next episode.
 
 ### 🖼️ Share Photos from Your Phone
 Cast photos directly from supported Android galleries, cloud drives, or DLNA apps. Portrait photos taken on your phone rotate upright automatically, large high-megapixel shots load safely without crashing your TV, and you can still rotate any photo 90° anytime with the TV remote.
