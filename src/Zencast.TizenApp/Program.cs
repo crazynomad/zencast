@@ -28,6 +28,7 @@ internal sealed class Program : NUIApplication
     private Window? _window;
     private TizenPlayerBackend? _player;
     private ZencastReceiver? _receiver;
+    private VideoMatteView? _videoMatteView;
     private StandbyView? _standbyView;
     private SettingsOverlayView? _settingsView;
     private PhotoOverlayView? _photoView;
@@ -47,6 +48,8 @@ internal sealed class Program : NUIApplication
     private bool _isPhotoActive;
     private bool _isBackgrounded;
     private DateTimeOffset _lastForegroundRequestUtc = DateTimeOffset.MinValue;
+    private int _currentVideoWidth;
+    private int _currentVideoHeight;
     private string _deviceName = DefaultDeviceName;
     private bool _showNetworkSpeed = true;
     private bool _humorousBuffering = true;
@@ -80,6 +83,7 @@ internal sealed class Program : NUIApplication
 #endif
         _window = window;
         window.BackgroundColor = StandbyBackgroundColor;
+        ApplyOpaqueWindowState();
         window.KeyEvent += OnWindowKeyEvent;
 
         var (initialName, showSpeed, humorous, langPref) = LoadPersistedSettings();
@@ -91,6 +95,7 @@ internal sealed class Program : NUIApplication
         SubscribeSystemLocaleChanges();
         var activeLang = ResolveActiveLanguage();
 
+        _videoMatteView = new VideoMatteView(window.Size);
         _standbyView = new StandbyView(window.Size, initialName, activeLang);
         _photoView = new PhotoOverlayView(window.Size, activeLang);
         _osdView = new PlayerOsdView(window.Size, activeLang);
@@ -109,6 +114,7 @@ internal sealed class Program : NUIApplication
                 _ = _receiver?.UpdateDisplaySettingsAsync(speedOpt, humorOpt, langOpt, CancellationToken.None);
             });
 
+        window.Add(_videoMatteView.Root);
         window.Add(_standbyView.Root);
         window.Add(_photoView.Root);
         window.Add(_osdView.Root);
@@ -127,7 +133,8 @@ internal sealed class Program : NUIApplication
             OnBufferingProgressChanged,
             OnPhotoChanged,
             ResolveActiveLanguage,
-            GetCacheDirectory);
+            GetCacheDirectory,
+            OnVideoSizeChanged);
 
         var options = new CastOptions
         {
@@ -808,18 +815,36 @@ internal sealed class Program : NUIApplication
         });
     }
 
+    private void OnVideoSizeChanged(int width, int height)
+    {
+        PostToUi(() =>
+        {
+            _currentVideoWidth = width;
+            _currentVideoHeight = height;
+            if (_isVideoActive)
+            {
+                _videoMatteView?.ShowForVideo(width, height);
+            }
+        });
+    }
+
     private void SyncScreenMode()
     {
+        ApplyOpaqueWindowState();
+
         if (_isVideoActive)
         {
             if (_window is not null)
             {
                 _window.BackgroundColor = Color.Transparent;
             }
+            _videoMatteView?.ShowForVideo(_currentVideoWidth, _currentVideoHeight);
             _standbyView?.Hide();
             _photoView?.Hide();
             return;
         }
+
+        _videoMatteView?.Hide();
 
         if (_isPhotoActive)
         {
@@ -837,6 +862,18 @@ internal sealed class Program : NUIApplication
         }
         _photoView?.Hide();
         _standbyView?.Show();
+    }
+
+    private void ApplyOpaqueWindowState()
+    {
+        try
+        {
+            _window?.SetOpaqueState(true);
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("Lifecycle", $"SetOpaqueState warning: {ex.Message}");
+        }
     }
 
     private void OnPlaybackStateChanged(PlaybackTransportState state, string? _)
@@ -1126,6 +1163,7 @@ internal sealed class Program : NUIApplication
         _isBackgrounded = false;
         _logs.Info("Lifecycle", "App resumed");
         base.OnResume();
+        ApplyOpaqueWindowState();
         SyncScreenMode();
         _player?.EnsureDisplayVisibleIfPlaying();
     }

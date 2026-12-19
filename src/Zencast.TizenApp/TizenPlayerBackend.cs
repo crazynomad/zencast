@@ -31,6 +31,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private readonly Action<string?, string?, ImageInspectionResult>? _onPhotoChanged;
     private readonly Func<AppLanguage>? _getLanguage;
     private readonly Func<string>? _getCacheDir;
+    private readonly Action<int, int>? _onVideoSizeChanged;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _controlLock = new(1, 1);
     private readonly HttpClient _photoHttpClient = new() { Timeout = TimeSpan.FromSeconds(15) };
@@ -51,6 +52,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private TimeSpan? _queuedSeekPosition;
     private int _seekRequestVersion;
     private long _playbackEpoch;
+    private int _lastVideoWidth;
+    private int _lastVideoHeight;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -67,7 +70,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         Action<int>? onBufferingProgressChanged = null,
         Action<string?, string?, ImageInspectionResult>? onPhotoChanged = null,
         Func<AppLanguage>? getLanguage = null,
-        Func<string>? getCacheDir = null)
+        Func<string>? getCacheDir = null,
+        Action<int, int>? onVideoSizeChanged = null)
     {
         _window = window;
         _uiContext = uiContext;
@@ -80,6 +84,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         _onPhotoChanged = onPhotoChanged;
         _getLanguage = getLanguage;
         _getCacheDir = getCacheDir;
+        _onVideoSizeChanged = onVideoSizeChanged;
     }
 
     public async Task LoadAsync(string playbackUrl, string originalUrl, string? metadataXml, CancellationToken ct)
@@ -184,6 +189,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 var readyLang = CurrentLanguage;
                 var readyMsg = ZencastStrings.StatusReadyTitle(readyLang, title);
                 _logs.Info("TizenPlayer", "Prepared successfully");
+                NotifyVideoDimensionsIfAvailable();
                 NotifyStatus(readyMsg, isError: false);
                 NotifyState(PlaybackTransportState.Stopped, readyMsg);
             });
@@ -378,13 +384,20 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                     }
 
                     _player.Start();
+                    long activeEpoch;
                     lock (_lock)
                     {
                         _state = PlaybackTransportState.Playing;
+                        activeEpoch = _playbackEpoch;
                     }
 
                     var playingText = ZencastStrings.StatusPlaying(CurrentLanguage);
                     _logs.Info("TizenPlayer", "Playback started");
+                    NotifyVideoDimensionsIfAvailable();
+                    if (_lastVideoWidth <= 0 || _lastVideoHeight <= 0)
+                    {
+                        ScheduleDeferredVideoDimensionProbe(activeEpoch);
+                    }
                     NotifyLoading(false, null, null);
                     TryKeepScreenOn(true);
                     NotifyVideoActive(true);
@@ -651,6 +664,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         {
             _player.DisplaySettings.Mode = PlayerDisplayMode.LetterBox;
             _player.DisplaySettings.IsVisible = true;
+            NotifyVideoDimensionsIfAvailable();
         }
         catch (Exception ex)
         {
@@ -774,6 +788,82 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         {
             _logs.Warn("TizenPlayer", $"Player Unprepare warning: {ex.Message}");
         }
+
+        ResetReportedVideoSize();
+    }
+
+    private void ResetReportedVideoSize()
+    {
+        if (_lastVideoWidth == 0 && _lastVideoHeight == 0)
+        {
+            return;
+        }
+
+        _lastVideoWidth = 0;
+        _lastVideoHeight = 0;
+        _onVideoSizeChanged?.Invoke(0, 0);
+    }
+
+    private void NotifyVideoDimensionsIfAvailable()
+    {
+        if (_player is null) return;
+
+        try
+        {
+            var state = _player.State;
+            if (state != PlayerState.Ready && state != PlayerState.Playing && state != PlayerState.Paused)
+            {
+                return;
+            }
+
+            var props = _player.StreamInfo.GetVideoProperties();
+            var w = props.Size.Width;
+            var h = props.Size.Height;
+            if (w <= 0 || h <= 0)
+            {
+                return;
+            }
+
+            if (w != _lastVideoWidth || h != _lastVideoHeight)
+            {
+                _lastVideoWidth = w;
+                _lastVideoHeight = h;
+                _logs.Info("TizenPlayer", $"Video dimensions: {w}x{h}");
+                _onVideoSizeChanged?.Invoke(w, h);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"GetVideoProperties warning: {ex.Message}");
+        }
+    }
+
+    private void ScheduleDeferredVideoDimensionProbe(long expectedEpoch)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(600);
+                lock (_lock)
+                {
+                    if (expectedEpoch != _playbackEpoch || _isPhotoMode)
+                    {
+                        return;
+                    }
+                }
+
+                await RunOnUiThreadAsync(() =>
+                {
+                    NotifyVideoDimensionsIfAvailable();
+                    return Task.CompletedTask;
+                });
+            }
+            catch
+            {
+                // Ignore deferred probe errors during teardown
+            }
+        });
     }
 
     private async Task HandlePlaybackCompletedAsync(long eventEpoch)
