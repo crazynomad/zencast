@@ -830,8 +830,6 @@ internal sealed class Program : NUIApplication
 
     private void SyncScreenMode()
     {
-        ApplyOpaqueWindowState();
-
         if (_isVideoActive)
         {
             if (_window is not null)

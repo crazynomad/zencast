@@ -54,6 +54,9 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     private long _playbackEpoch;
     private int _lastVideoWidth;
     private int _lastVideoHeight;
+    private TimeSpan _cachedPosition = TimeSpan.Zero;
+    private TimeSpan _cachedDuration = TimeSpan.Zero;
+    private System.Threading.Timer? _positionPollTimer;
 
     public event EventHandler? PlaybackCompleted;
 
@@ -167,6 +170,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 }
                 catch (Exception ex)
                 {
+                    ResetPlayerToIdleOnUiThread();
                     var errLang = CurrentLanguage;
                     var (friendly, code) = PlaybackCopy.FormatFriendlyError(ex.Message, errLang);
                     lock (_lock)
@@ -189,6 +193,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 var readyLang = CurrentLanguage;
                 var readyMsg = ZencastStrings.StatusReadyTitle(readyLang, title);
                 _logs.Info("TizenPlayer", "Prepared successfully");
+                RefreshCachedPositionOnUiThread();
                 NotifyVideoDimensionsIfAvailable();
                 NotifyStatus(readyMsg, isError: false);
                 NotifyState(PlaybackTransportState.Stopped, readyMsg);
@@ -393,6 +398,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
                     var playingText = ZencastStrings.StatusPlaying(CurrentLanguage);
                     _logs.Info("TizenPlayer", "Playback started");
+                    RefreshCachedPositionOnUiThread();
+                    StartPositionPolling();
                     NotifyVideoDimensionsIfAvailable();
                     if (_lastVideoWidth <= 0 || _lastVideoHeight <= 0)
                     {
@@ -447,6 +454,8 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
                     var pausedText = ZencastStrings.StatusPaused(CurrentLanguage);
                     _logs.Info("TizenPlayer", "Playback paused");
+                    RefreshCachedPositionOnUiThread();
+                    StopPositionPolling();
                     NotifyStatus(pausedText, isError: false);
                     NotifyState(PlaybackTransportState.PausedPlayback, pausedText);
                 }
@@ -560,6 +569,11 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
                 {
                     var ms = (int)Math.Max(0, targetPosition.TotalMilliseconds);
                     await _player.SetPlayPositionAsync(ms, false);
+                    lock (_lock)
+                    {
+                        _cachedPosition = targetPosition;
+                    }
+                    RefreshCachedPositionOnUiThread();
                     _logs.Info("TizenPlayer", $"Seeked to {targetPosition}");
                 }
             });
@@ -613,34 +627,71 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
     {
         lock (_lock)
         {
-            var duration = TimeSpan.Zero;
-            var position = TimeSpan.Zero;
-
-            if (!_isPhotoMode &&
-                _player is not null &&
-                (_player.State == PlayerState.Playing || _player.State == PlayerState.Paused || _player.State == PlayerState.Ready))
-            {
-                try
-                {
-                    position = TimeSpan.FromMilliseconds(Math.Max(0, _player.GetPlayPosition()));
-                    duration = TimeSpan.FromMilliseconds(Math.Max(0, _player.StreamInfo.GetDuration()));
-                }
-                catch
-                {
-                    // Ignore transient state errors
-                }
-            }
-
             return new PlaybackInfo(
                 _state,
                 _currentUri,
                 _metadata,
-                duration,
-                position,
+                _cachedDuration,
+                _cachedPosition,
                 _volume,
                 _muted,
                 _lastError);
         }
+    }
+
+    private void RefreshCachedPositionOnUiThread()
+    {
+        lock (_lock)
+        {
+            if (_isPhotoMode)
+            {
+                return;
+            }
+        }
+
+        if (_player is null) return;
+
+        try
+        {
+            var state = _player.State;
+            if (state != PlayerState.Playing && state != PlayerState.Paused && state != PlayerState.Ready)
+            {
+                return;
+            }
+
+            var pos = TimeSpan.FromMilliseconds(Math.Max(0, _player.GetPlayPosition()));
+            var dur = TimeSpan.FromMilliseconds(Math.Max(0, _player.StreamInfo.GetDuration()));
+            lock (_lock)
+            {
+                _cachedPosition = pos;
+                _cachedDuration = dur;
+            }
+        }
+        catch
+        {
+            // Ignore transient state errors during teardown/seek
+        }
+    }
+
+    private void StartPositionPolling()
+    {
+        StopPositionPolling();
+        _positionPollTimer = new System.Threading.Timer(_ =>
+        {
+            if (_uiContext is null)
+            {
+                RefreshCachedPositionOnUiThread();
+                return;
+            }
+
+            _uiContext.Post(__ => RefreshCachedPositionOnUiThread(), null);
+        }, null, 500, 500);
+    }
+
+    private void StopPositionPolling()
+    {
+        _positionPollTimer?.Dispose();
+        _positionPollTimer = null;
     }
 
     public void EnsureDisplayVisibleIfPlaying()
@@ -734,7 +785,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             {
                 epoch = _playbackEpoch;
             }
-            _ = HandlePlaybackCompletedAsync(epoch);
+            _ = Task.Run(() => HandlePlaybackCompletedAsync(epoch));
         };
 
         player.ErrorOccurred += (_, e) =>
@@ -745,7 +796,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
             {
                 epoch = _playbackEpoch;
             }
-            _ = HandlePlayerErrorAsync(epoch, msg);
+            _ = Task.Run(() => HandlePlayerErrorAsync(epoch, msg));
         };
 
         _player = player;
@@ -753,16 +804,14 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     private void ResetPlayerToIdleOnUiThread()
     {
-        if (_player is null) return;
+        StopPositionPolling();
+        lock (_lock)
+        {
+            _cachedPosition = TimeSpan.Zero;
+            _cachedDuration = TimeSpan.Zero;
+        }
 
-        try
-        {
-            _player.DisplaySettings.IsVisible = false;
-        }
-        catch (Exception ex)
-        {
-            _logs.Warn("TizenPlayer", $"Hide display surface warning: {ex.Message}");
-        }
+        if (_player is null) return;
 
         try
         {
@@ -775,6 +824,15 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
         catch (Exception ex)
         {
             _logs.Warn("TizenPlayer", $"Player Stop warning: {ex.Message}");
+        }
+
+        try
+        {
+            _player.DisplaySettings.IsVisible = false;
+        }
+        catch (Exception ex)
+        {
+            _logs.Warn("TizenPlayer", $"Hide display surface warning: {ex.Message}");
         }
 
         try
@@ -1027,6 +1085,7 @@ public sealed class TizenPlayerBackend : IMediaPlayerBackend, IDisposable
 
     public void Dispose()
     {
+        StopPositionPolling();
         TryKeepScreenOn(false);
         ClearPhotoModeState();
         try
